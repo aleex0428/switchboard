@@ -1,0 +1,2200 @@
+// SWITCHBOARD's PC tests (engine, data, era): a tiny check harness. Prints "engine_test: N fallos"; exit code 1 on failures.
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <algorithm>
+#include <functional>
+#include <map>
+
+#include "../src/data.hpp"
+#include "../src/engine.hpp"
+#include "../src/era.hpp"
+#include "../src/widget.hpp"
+#include "swofty/json.hpp"
+
+namespace {
+int failures = 0;
+
+void check_impl(bool ok, const char *what)
+{
+    if (!ok) {
+        failures++;
+        std::printf("FALLO: %s\n", what);
+    }
+}
+} // namespace
+
+// check(expr): the expression is also the failure message
+#define check(...) check_impl((__VA_ARGS__), #__VA_ARGS__)
+
+namespace {
+// --- data section helpers ---------------------------------------------------------------------------------------
+std::string replaced(std::string s, std::string_view from, std::string_view to)
+{
+    const size_t at = s.find(from);
+    if (at == std::string::npos) {
+        std::printf("FALLO: fixture has no \"%.*s\"\n", (int)from.size(), from.data());
+        failures++;
+        return s;
+    }
+    return s.replace(at, from.size(), to);
+}
+
+bool any_error_has(const std::vector<std::string> &errors, std::string_view what)
+{
+    for (const std::string &e : errors)
+        if (e.find(what) != std::string::npos) return true;
+    return false;
+}
+
+const std::string kEra =
+    R"({"era":"hybrid_2014","systems":["engine","brakes","ers","bbw"],"reliability":1.1,"rows":{)"
+    R"("status":["OK"],"strat":["5","6","7","8","1","2","3","4"],"brake":["NORMAL","DEFAULT","BACKUP","COOL"],)"
+    R"("energy":["NORMAL","HARVEST ONLY","OFF","RESET"],"ecu":["NORMAL","DEFAULT","BACKUP SENSOR","RESET"],)"
+    R"("cooling":["NORMAL","MAX","LIFT & COAST","SHORT SHIFT"],"aero":["N/A","N/A","N/A","N/A"],"ask":["SEND"]}})";
+
+const std::string kFault =
+    R"({"id":"bbw_test","name":"BBW FAULT","row":"brake","eras":["hybrid_2014"],"needs":["bbw"],"weight":1,)"
+    R"("rival_pace":0.6,"stages":[{"after":0,"effects":[{"field":"brakes.pressure","op":"x","value":0.9}],)"
+    R"("message":"m1"},{"after":2,"effects":[{"field":"brakes.bias","op":"s","value":0.5}],"retire":true,)"
+    R"("message":"m2"}],"fix_value":1,"fix_cost":[{"field":"brakes.pressure","op":"x","value":0.95}],)"
+    R"("safe_after":2,"hints":["BRAKE SYSTEM -> DEFAULT","Rear locking, check the brakes","BRAKE SYSTEM"],)"
+    R"("fixed_msg":"fixed","safe_msg":"safe"})";
+
+std::string file_of(const std::string &era, const std::string &fault)
+{
+    return R"({"_comment":"test","eras":[)" + era + R"(],"faults":[)" + fault + "]}";
+}
+
+sw::Data load1(const std::string &text, std::vector<std::string> &errors)
+{
+    return sw::load({std::string_view(text)}, errors);
+}
+
+std::string read_file(const std::filesystem::path &p)
+{
+    std::ifstream in(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// switchboard\ (the exe is switchboard\native\build\engine_test.exe, wherever it is run from)
+std::filesystem::path addon_dir()
+{
+    wchar_t buf[MAX_PATH * 4] = {};
+    GetModuleFileNameW(nullptr, buf, (DWORD)std::size(buf));
+    return std::filesystem::path(buf).parent_path().parent_path().parent_path();
+}
+
+void data_tests()
+{
+    using sw::Row;
+    using sw::Sys;
+    // allowed fields: exactly the eight of phase 0
+    {
+        const std::set<std::string> want{"engine.power_scale", "ers.max_deploy_power", "engine.limiter_offset_rpm",
+                                         "ers.harvest_scale", "ers.wear_rate_mguk", "brakes.bias", "brakes.pressure",
+                                         "suspension.rear.ride_height_offset"};
+        check(sw::allowed_fields() == want);
+    }
+    // row helpers follow the manifest
+    check(sw::row_values(Row::status) == 1 && sw::row_values(Row::strat) == 8 && sw::row_values(Row::ask) == 1);
+    check(sw::row_values(Row::brake) == 4 && sw::row_values(Row::energy) == 4 && sw::row_values(Row::ecu) == 4);
+    check(sw::row_values(Row::cooling) == 4 && sw::row_values(Row::aero) == 4);
+    {
+        Row r{};
+        check(sw::row_from_name("cooling", r) && r == Row::cooling);
+        check(!sw::row_from_name("gearbox", r));
+        check(std::string(sw::row_name(Row::aero)) == "aero");
+        check(sw::sys_from_name("mguh") == sw::bit(Sys::mguh) && sw::sys_from_name("turbo") == 0);
+        check(std::string(sw::sys_name(Sys::flow_sensor)) == "flow_sensor");
+    }
+
+    // a valid file loads, every field read
+    {
+        std::vector<std::string> errors;
+        const sw::Data d = load1(file_of(kEra, kFault), errors);
+        check(errors.empty());
+        for (const std::string &e : errors) std::printf("  error: %s\n", e.c_str());
+        check(d.eras.size() == 1 && d.faults.size() == 1);
+        if (d.eras.size() == 1 && d.faults.size() == 1) {
+            const sw::EraData &e = d.eras[0];
+            check(e.era == sb::Era::hybrid_2014);
+            check(e.systems == (sw::bit(Sys::engine) | sw::bit(Sys::brakes) | sw::bit(Sys::ers) | sw::bit(Sys::bbw)));
+            check(std::fabs(e.reliability - 1.1f) < 1e-6f);
+            check(e.rows[(int)Row::strat].size() == 8 && e.rows[(int)Row::strat][0] == "5");
+            check(e.rows[(int)Row::aero][3] == "N/A" && e.rows[(int)Row::ask][0] == "SEND");
+            check(sw::find_era(d, sb::Era::hybrid_2014) == &d.eras[0] && !sw::find_era(d, sb::Era::v8_2008));
+            const sw::Fault &f = d.faults[0];
+            check(f.id == "bbw_test" && f.name == "BBW FAULT" && f.row == Row::brake);
+            check(f.eras.size() == 1 && f.eras[0] == sb::Era::hybrid_2014 && f.needs == sw::bit(Sys::bbw));
+            check(f.stages.size() == 2 && f.stages[0].after == 0 && f.stages[1].after == 2);
+            check(!f.stages[0].retire && f.stages[1].retire && f.stages[1].message == "m2");
+            check(f.stages[0].effects.size() == 1 && f.stages[0].effects[0].field == "brakes.pressure");
+            check(f.stages[0].effects[0].op == 'x' && std::fabs(f.stages[0].effects[0].value - 0.9f) < 1e-6f);
+            check(f.stages[1].effects[0].op == 's');
+            check(f.fix_value == 1 && f.fix_cost.size() == 1 && f.safe_after == 2 && f.sequel.empty());
+            check(!f.pit_reset && !f.dsq_if_ignored);
+            check(f.hint[0] == "BRAKE SYSTEM -> DEFAULT" && f.hint[2] == "BRAKE SYSTEM");
+            check(f.fixed_msg == "fixed" && f.safe_msg == "safe");
+            check(f.weight == 1.0f && std::fabs(f.rival_pace - 0.6f) < 1e-6f);
+        }
+    }
+    // optional flags and the sequel
+    {
+        std::vector<std::string> errors;
+        std::string fault = replaced(kFault, R"("safe_after":2,)",
+                                     R"("safe_after":2,"pit_reset":true,"dsq_if_ignored":true,)"
+                                     R"("sequel":[{"field":"ers.max_deploy_power","op":"s","value":0}],)");
+        const sw::Data d = load1(file_of(kEra, fault), errors);
+        check(errors.empty() && d.faults.size() == 1);
+        if (d.faults.size() == 1)
+            check(d.faults[0].pit_reset && d.faults[0].dsq_if_ignored && d.faults[0].sequel.size() == 1 &&
+                  d.faults[0].sequel[0].field == "ers.max_deploy_power");
+    }
+
+    // each broken fault gives an error with its id and stays out; the era still loads
+    struct Bad {
+        const char *what, *from, *to;
+    };
+    const Bad bad[] = {
+        {"forbidden field", R"("field":"brakes.pressure","op":"x","value":0.9)",
+         R"("field":"aero.drag_scale","op":"x","value":0.9)"},
+        {"17-char name", R"("name":"BBW FAULT")", R"("name":"BRAKE BY WIRE FLT")"},
+        {"unknown row", R"("row":"brake")", R"("row":"gearbox")"},
+        {"read-only row", R"("row":"brake")", R"("row":"status")"},
+        {"no stages", R"("stages":[{"after":0,"effects":[{"field":"brakes.pressure","op":"x","value":0.9}],)"
+                      R"("message":"m1"},{"after":2,"effects":[{"field":"brakes.bias","op":"s","value":0.5}],)"
+                      R"("retire":true,"message":"m2"}])",
+         R"("stages":[])"},
+        {"unknown era", R"("eras":["hybrid_2014"])", R"("eras":["hybrid_2099"])"},
+        {"era unknown by name", R"("eras":["hybrid_2014"])", R"("eras":["unknown"])"},
+        {"no eras", R"("eras":["hybrid_2014"])", R"("eras":[])"},
+        {"bad op", R"("op":"x","value":0.9)", R"("op":"y","value":0.9)"},
+        {"unknown system", R"("needs":["bbw"])", R"("needs":["turbo"])"},
+        {"last stage without retire", R"("retire":true,)", ""},
+        {"retire before the last", R"("message":"m1"})", R"("message":"m1","retire":true})"},
+        {"first stage after", R"("after":0)", R"("after":1)"},
+        {"later stage after 0", R"("after":2)", R"("after":0)"},
+        {"fix value 0 (normal)", R"("fix_value":1)", R"("fix_value":0)"},
+        {"fix value past the row", R"("fix_value":1)", R"("fix_value":4)"},
+        {"two hints", R"("hints":["BRAKE SYSTEM -> DEFAULT",)", R"("hints":[)"},
+        {"unknown key", R"("weight":1,)", R"("weight":1,"colour":"red",)"},
+        {"missing fixed_msg", R"("fixed_msg":"fixed",)", ""},
+        {"weight 0", R"("weight":1,)", R"("weight":0,)"},
+        {"string value", R"("value":0.95)", R"("value":"0.95")"},
+    };
+    for (const Bad &b : bad) {
+        std::vector<std::string> errors;
+        const sw::Data d = load1(file_of(kEra, replaced(kFault, b.from, b.to)), errors);
+        const bool ok = errors.size() == 1 && any_error_has(errors, "bbw_test") && d.faults.empty() && d.eras.size() == 1;
+        if (!ok) {
+            std::printf("FALLO: bad fault \"%s\": %zu errors, %zu faults\n", b.what, errors.size(), d.faults.size());
+            for (const std::string &e : errors) std::printf("  error: %s\n", e.c_str());
+            failures++;
+        }
+    }
+    // a fault whose fix lands on an "N/A" text in one of its eras
+    {
+        std::vector<std::string> errors;
+        std::string fault = replaced(kFault, R"("row":"brake")", R"("row":"aero")");
+        const sw::Data d = load1(file_of(kEra, fault), errors);
+        check(errors.size() == 1 && any_error_has(errors, "bbw_test") && any_error_has(errors, "N/A") &&
+              d.faults.empty());
+    }
+    // a repeated fault id: the first stays, the second is an error
+    {
+        std::vector<std::string> errors;
+        const sw::Data d = load1(file_of(kEra, kFault + "," + kFault), errors);
+        check(errors.size() == 1 && any_error_has(errors, "bbw_test") && d.faults.size() == 1);
+    }
+    // broken eras: an error naming the era, and it stays out
+    {
+        const Bad bad_eras[] = {
+            {"17-char row value", R"("BACKUP SENSOR")", R"("BACKUP SENSOR XYZ")"},
+            {"7 STRAT values", R"("strat":["5","6",)", R"("strat":["6",)"},
+            {"missing row", R"("ask":["SEND"])", R"("asks":["SEND"])"},
+            {"empty text", R"("OK")", R"("")"},
+            {"unknown system", R"("bbw"])", R"("abs"])"},
+            {"bad reliability", R"("reliability":1.1)", R"("reliability":-1)"},
+        };
+        for (const Bad &b : bad_eras) {
+            std::vector<std::string> errors;
+            const sw::Data d = load1(file_of(replaced(kEra, b.from, b.to), kFault), errors);
+            const bool ok = !errors.empty() && any_error_has(errors, "hybrid_2014") && d.eras.empty();
+            if (!ok) {
+                std::printf("FALLO: bad era \"%s\": %zu errors, %zu eras\n", b.what, errors.size(), d.eras.size());
+                for (const std::string &e : errors) std::printf("  error: %s\n", e.c_str());
+                failures++;
+            }
+        }
+        std::vector<std::string> errors;
+        const sw::Data d = load1(R"({"eras":[)" + kEra + "," + kEra + "]}", errors);
+        check(errors.size() == 1 && any_error_has(errors, "hybrid_2014") && d.eras.size() == 1);
+    }
+    // team systems
+    {
+        std::vector<std::string> errors;
+        const std::string t = R"({"team_systems":{"2009/mclaren":["kers"],"2010/mclaren":["fduct","front_flap"],)"
+                              R"("mclaren":["kers"],"2009/brawn":["warp"]}})";
+        const sw::Data d = load1(t, errors);
+        check(d.team_systems.size() == 2 && d.team_systems.count("2009/mclaren") &&
+              d.team_systems.at("2009/mclaren") == sw::bit(Sys::kers));
+        check(d.team_systems.count("2010/mclaren") &&
+              d.team_systems.at("2010/mclaren") == (sw::bit(Sys::fduct) | sw::bit(Sys::front_flap)));
+        check(errors.size() == 2 && any_error_has(errors, "mclaren") && any_error_has(errors, "2009/brawn"));
+    }
+    // a file that is not an object, or an unknown top-level key
+    {
+        std::vector<std::string> errors;
+        const sw::Data d = load1(R"({"eras":[],"fautls":[]})", errors);
+        check(errors.size() == 1 && any_error_has(errors, "fautls"));
+        errors.clear();
+        load1("[1,2]", errors);
+        check(errors.size() == 1);
+    }
+    // broken JSON: one error, empty Data, no exception (also when another file was fine)
+    {
+        std::vector<std::string> errors;
+        const std::string good = file_of(kEra, kFault), broken = R"({"eras": [ {"era": "v8_2008", )";
+        const sw::Data d = sw::load({std::string_view(good), std::string_view(broken)}, errors);
+        check(errors.size() == 1 && any_error_has(errors, "file 2"));
+        check(d.eras.empty() && d.faults.empty() && d.team_systems.empty());
+        errors.clear();
+        const sw::Data e = sw::load({std::string_view("")}, errors);
+        check(errors.size() == 1 && e.eras.empty());
+    }
+
+    // the shipped catalogue: every file under switchboard/data loads with no error
+    {
+        // every *.json anywhere under data/ (Ruling 5; recursive since Task 6 added data/teams.json)
+        const std::filesystem::path dir = addon_dir() / "data";
+        std::vector<std::string> texts;
+        std::vector<std::string> names;
+        if (std::filesystem::is_directory(dir))
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(dir))
+                if (entry.is_regular_file() && entry.path().extension() == ".json") {
+                    texts.push_back(read_file(entry.path()));
+                    names.push_back(std::filesystem::relative(entry.path(), dir).generic_string());
+                }
+        check(names.size() >= 8); // eras, teams + common, v8, kers, hybrid, ground, active
+        for (const char *want : {"eras.json", "teams.json", "faults/kers.json", "faults/active.json"})
+            if (std::find(names.begin(), names.end(), want) == names.end())
+                std::printf("FALLO: data/%s missing\n", want), failures++;
+        std::vector<std::string_view> views(texts.begin(), texts.end());
+        std::vector<std::string> errors;
+        const sw::Data d = sw::load(views, errors);
+        check(errors.empty());
+        for (const std::string &e : errors) std::printf("  data error: %s\n", e.c_str());
+        for (sb::Era e : {sb::Era::v8_2008, sb::Era::kers_2009, sb::Era::v8_2010, sb::Era::kers_drs_2011,
+                          sb::Era::hybrid_2014, sb::Era::ground_2022, sb::Era::hybrid_2025, sb::Era::active_2026}) {
+            const sw::EraData *ed = sw::find_era(d, e);
+            check(ed != nullptr);
+            if (!ed) continue;
+            int possible = 0;
+            for (const sw::Fault &f : d.faults)
+                for (sb::Era fe : f.eras)
+                    if (fe == e && (f.needs & ed->systems) == f.needs) possible++;
+            if (possible < 3) std::printf("FALLO: era %s has %d faults\n", sb::era_name(e), possible), failures++;
+        }
+        check(d.faults.size() >= 11);
+        for (const sw::Fault &f : d.faults) {
+            // 3 or 4 stages, the last one retires; every fault can happen in every era it lists
+            if (f.stages.size() < 3 || f.stages.size() > 4)
+                std::printf("FALLO: %s has %zu stages\n", f.id.c_str(), f.stages.size()), failures++;
+            for (sb::Era fe : f.eras)
+                if (const sw::EraData *ed = sw::find_era(d, fe); ed && (f.needs & ed->systems) != f.needs)
+                    std::printf("FALLO: %s needs a system %s lacks\n", f.id.c_str(), sb::era_name(fe)), failures++;
+        }
+        // every fault's engineer hint names the fix as the MFD shows it in each of its eras: "<ROW LABEL> -> <V>",
+        // where the row's text at fix_value is V or ends in " V" ("STRAT -> 1" with "MAP 1")
+        {
+            const char *labels[] = {"STATUS", "STRAT", "BRAKE SYSTEM", "ENERGY", "ECU", "COOLING", "AERO DEVICE", "ASK ENGINEER"};
+            for (const sw::Fault &f : d.faults) {
+                const std::string &h = f.hint[0];
+                const std::string head = std::string(labels[(int)f.row]) + " -> ";
+                std::string v;
+                if (h.rfind(head, 0) == 0) v = h.substr(head.size(), h.find(',') == std::string::npos ? std::string::npos
+                                                                                                         : h.find(',') - head.size());
+                if (v.empty()) {
+                    std::printf("FALLO: %s hint \"%s\" does not start with \"%s\"\n", f.id.c_str(), h.c_str(), head.c_str());
+                    failures++;
+                    continue;
+                }
+                for (sb::Era fe : f.eras) {
+                    const sw::EraData *ed = sw::find_era(d, fe);
+                    if (!ed) continue;
+                    const std::string &t = ed->rows[(int)f.row][f.fix_value];
+                    const bool ok = t == v || (t.size() > v.size() && t.compare(t.size() - v.size() - 1, std::string::npos, " " + v) == 0);
+                    if (!ok)
+                        std::printf("FALLO: %s hint says \"%s\", %s shows \"%s\"\n", f.id.c_str(), v.c_str(),
+                                    sb::era_name(fe), t.c_str()),
+                            failures++;
+                }
+            }
+        }
+        // no KERS, ERS or MGU-H fault in 2010; no MGU-H, DRS or fuel-flow fault in 2026; no KERS after 2013
+        for (const sw::Fault &f : d.faults)
+            for (sb::Era fe : f.eras) {
+                if (fe == sb::Era::v8_2010)
+                    check((f.needs & (sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh))) == 0);
+                if (fe == sb::Era::active_2026)
+                    check((f.needs & (sw::bit(Sys::mguh) | sw::bit(Sys::drs) | sw::bit(Sys::kers))) == 0);
+                if (fe >= sb::Era::hybrid_2014) check((f.needs & sw::bit(Sys::kers)) == 0);
+            }
+        // 2026's MGU-K is ~350 kW (2014-2025: 120 kW): a 2026 fault scales the deploy ("x"), never sets an absolute
+        // value other than 0 (which means the same on every car)
+        for (const sw::Fault &f : d.faults) {
+            if (std::find(f.eras.begin(), f.eras.end(), sb::Era::active_2026) == f.eras.end()) continue;
+            std::vector<const sw::EffectSpec *> all;
+            for (const sw::Stage &s : f.stages)
+                for (const sw::EffectSpec &e : s.effects) all.push_back(&e);
+            for (const sw::EffectSpec &e : f.fix_cost) all.push_back(&e);
+            for (const sw::EffectSpec &e : f.sequel) all.push_back(&e);
+            for (const sw::EffectSpec *e : all)
+                if (e->field == "ers.max_deploy_power" && e->op == 's' && e->value != 0)
+                    std::printf("FALLO: %s sets ers.max_deploy_power to %g in 2026 (use \"x\")\n", f.id.c_str(),
+                                double(e->value)),
+                        failures++;
+        }
+        for (sb::Era e : {sb::Era::v8_2010, sb::Era::active_2026})
+            if (const sw::EraData *ed = sw::find_era(d, e))
+                check((ed->systems & (sw::bit(Sys::kers) | sw::bit(Sys::mguh))) == 0);
+        // never an ERS, MGU-H or BBW fault in 2008
+        for (const sw::Fault &f : d.faults)
+            for (sb::Era fe : f.eras)
+                if (fe == sb::Era::v8_2008)
+                    check((f.needs & (sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh) |
+                                      sw::bit(Sys::bbw) | sw::bit(Sys::flow_sensor))) == 0);
+        // the row counts match the manifest's MFD rows
+        {
+            swofty::json::Error err;
+            const swofty::json::Value m = swofty::json::parse(read_file(addon_dir() / "swofty.json"), &err);
+            check(err.ok());
+            const char *ids[] = {"sw_status", "sw_strat", "sw_brake", "sw_energy",
+                                 "sw_ecu",    "sw_cooling", "sw_aero", "sw_ask"};
+            const swofty::json::Value &rows = m["hud"]["mfd_rows"];
+            check(rows.size() == 8);
+            for (int r = 0; r < 8; ++r) {
+                bool found = false;
+                for (size_t i = 0; i < rows.size(); ++i)
+                    if (rows[i]["id"].as_string() == ids[r]) {
+                        found = true;
+                        if ((int)rows[i]["values"].size() != sw::row_values((Row)r))
+                            std::printf("FALLO: %s has %zu values, row_values %d\n", ids[r], rows[i]["values"].size(),
+                                        sw::row_values((Row)r)),
+                                failures++;
+                    }
+                if (!found) std::printf("FALLO: manifest lacks %s\n", ids[r]), failures++;
+            }
+        }
+    }
+}
+
+// --- engine section ---------------------------------------------------------------------------------------------
+using sw::Act;
+using sw::Action;
+using sw::Engine;
+using sw::Kind;
+
+constexpr uint32_t kAllSystems = 0x7fff;
+constexpr uint32_t kCommon = sw::bit(sw::Sys::engine) | sw::bit(sw::Sys::brakes) | sw::bit(sw::Sys::hydraulics) |
+                             sw::bit(sw::Sys::fuel) | sw::bit(sw::Sys::sensors);
+
+uint64_t test_rng(uint64_t &s)
+{
+    uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+sw::EffectSpec fx(const char *field, char op, float v) { return sw::EffectSpec{field, op, v}; }
+
+// A 4-stage test fault (after 0/2/2/2), fix value 1, cost and safe_after 2; its name is the id in capitals.
+sw::Fault tfault(const std::string &id, sw::Row row, uint32_t needs, int stages = 4)
+{
+    sw::Fault f;
+    f.id = id;
+    for (char c : id) f.name += (char)std::toupper((unsigned char)c);
+    f.row = row;
+    f.eras = {sb::Era::hybrid_2014};
+    f.needs = needs;
+    for (int i = 0; i < stages; ++i) {
+        sw::Stage s;
+        s.after = i == 0 ? 0 : 2;
+        s.effects = {fx("brakes.pressure", 'x', 0.9f - 0.05f * i)};
+        if (i == 1) s.effects.push_back(fx("brakes.bias", 'x', 0.95f));
+        s.message = id + " stage " + std::to_string(i + 1);
+        s.retire = i == stages - 1;
+        f.stages.push_back(s);
+    }
+    f.fix_value = 1;
+    f.fix_cost = {fx("engine.power_scale", 'x', 0.98f)};
+    f.safe_after = 2;
+    f.hint[0] = id + " eng";
+    f.hint[1] = id + " hint";
+    f.hint[2] = id + " blind";
+    f.fixed_msg = id + " fixed";
+    f.safe_msg = id + " safe";
+    return f;
+}
+
+sw::Data tdata(std::vector<sw::Fault> faults, float reliability = 1)
+{
+    sw::Data d;
+    sw::EraData e;
+    e.era = sb::Era::hybrid_2014;
+    e.systems = kAllSystems;
+    e.reliability = reliability;
+    d.eras.push_back(e);
+    d.faults = std::move(faults);
+    return d;
+}
+
+// The player is car 0; car 1 is an AI car.
+sw::SessionSpec tspec(Kind kind, int laps, uint64_t seed, sw::Settings st = {}, uint32_t systems = kAllSystems,
+                      sb::Era era = sb::Era::hybrid_2014)
+{
+    sw::SessionSpec s;
+    s.kind = kind;
+    s.laps = laps;
+    s.seed = seed;
+    s.settings = st;
+    s.cars = {sw::CarSpec{0, true, era, systems, "PLY"}, sw::CarSpec{1, false, era, systems, "VER"}};
+    return s;
+}
+
+// The player (car 0) and n AI cars 1..n with codes "R01".."Rnn".
+sw::SessionSpec tgrid(Kind kind, int laps, uint64_t seed, sw::Settings st = {}, int n_ai = 19,
+                      sb::Era era = sb::Era::hybrid_2014, uint32_t systems = kAllSystems)
+{
+    sw::SessionSpec s = tspec(kind, laps, seed, st, systems, era);
+    s.cars.resize(1);
+    for (int i = 1; i <= n_ai; ++i) {
+        char code[8];
+        std::snprintf(code, sizeof code, "R%02d", i);
+        s.cars.push_back(sw::CarSpec{i, false, era, systems, code});
+    }
+    return s;
+}
+
+// The first seed (1..20000) whose draw passes pred; 0 (and a failure) when none does.
+uint64_t seed_where(const sw::Data &d, sw::SessionSpec s, const std::function<bool(const Engine &)> &pred)
+{
+    for (uint64_t seed = 1; seed <= 20000; ++seed) {
+        s.seed = seed;
+        Engine e(d, s);
+        if (pred(e)) return seed;
+    }
+    std::printf("FALLO: no seed found\n");
+    failures++;
+    return 0;
+}
+
+int n_planned(const Engine &e, int car = 0)
+{
+    int n = 0;
+    for (const sw::Planned &p : e.planned())
+        if (p.car == car) n++;
+    return n;
+}
+
+// The first planned fault; a dummy one (and a failure) when there is none, so a broken engine fails instead of crashing.
+const sw::Planned &plan0(const Engine &e)
+{
+    static const sw::Planned dummy{0, "", 5, 0, {0, 2, 2, 2}};
+    if (e.planned().empty()) {
+        std::printf("FALLO: nothing planned\n");
+        failures++;
+        return dummy;
+    }
+    return e.planned()[0];
+}
+
+const sw::Debrief::Item &item0(const Engine &e)
+{
+    static const sw::Debrief::Item dummy{"", -2, -2, false, false, -2};
+    if (e.debrief().items.empty()) {
+        std::printf("FALLO: no debrief item\n");
+        failures++;
+        return dummy;
+    }
+    return e.debrief().items[0];
+}
+
+const Action *find_act(const std::vector<Action> &a, Act k, const std::string &key = "")
+{
+    for (const Action &x : a)
+        if (x.act == k && (key.empty() || x.key == key)) return &x;
+    return nullptr;
+}
+
+int count_act(const std::vector<Action> &a, Act k, const std::string &key = "")
+{
+    int n = 0;
+    for (const Action &x : a)
+        if (x.act == k && (key.empty() || x.key == key)) n++;
+    return n;
+}
+
+bool message_is(const std::vector<Action> &a, const std::string &text)
+{
+    for (const Action &x : a)
+        if (x.act == Act::message && x.text == text) return true;
+    return false;
+}
+
+// Keeps the layers the actions leave on the car, and what went wrong with them.
+struct Tracker {
+    std::map<std::string, std::vector<sw::EffectSpec>> layers; // "car:key"
+    std::vector<Action> all;
+    int bad_fields = 0, unknown_removes = 0, retires = 0, ai_actions = 0, ai_retires = 0;
+    std::vector<Action> take(std::vector<Action> a)
+    {
+        for (const Action &x : a) {
+            all.push_back(x);
+            if (x.car != 0) ai_actions++;
+            if (x.car != 0 && x.act == Act::retire) ai_retires++;
+            const std::string k = std::to_string(x.car) + ":" + x.key;
+            if (x.act == Act::apply) {
+                if (!sw::allowed_fields().count(x.effect.field)) bad_fields++;
+                layers[k].push_back(x.effect);
+            } else if (x.act == Act::remove) {
+                if (!layers.erase(k)) unknown_removes++;
+            } else if (x.act == Act::retire) {
+                retires++;
+            }
+        }
+        return a;
+    }
+    bool on(const std::string &key, int car = 0) const { return layers.count(std::to_string(car) + ":" + key) > 0; }
+};
+
+std::string serial(const std::vector<Action> &all)
+{
+    std::string s;
+    char buf[64];
+    for (const Action &x : all) {
+        std::snprintf(buf, sizeof buf, "%d|%d|%c|%g|%d|%d|%g|", (int)x.act, x.car, x.effect.op, x.effect.value,
+                      (int)x.row, x.tone, x.seconds);
+        s += buf + x.key + "|" + x.effect.field + "|" + x.text + "\n";
+    }
+    return s;
+}
+
+// The actions of one car.
+std::vector<Action> of_car(const std::vector<Action> &all, int car)
+{
+    std::vector<Action> out;
+    for (const Action &x : all)
+        if (x.car == car) out.push_back(x);
+    return out;
+}
+
+uint64_t fnv(const std::string &s)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+    return h;
+}
+
+// Drives a whole session with random player inputs (every car of the spec moves); returns the tracker.
+Tracker simulate(const sw::Data &d, const sw::SessionSpec &s, uint64_t input_seed)
+{
+    Tracker t;
+    Engine e(d, s);
+    uint64_t r = input_seed;
+    const int laps = s.laps < 1 ? 10 : s.laps;
+    for (int lap = 1; lap <= laps + 1; ++lap)
+        for (int sector = 0; sector < 3; ++sector) {
+            for (const sw::CarSpec &c : s.cars) t.take(e.progress(c.car, lap, sector));
+            const uint64_t x = test_rng(r) % 100;
+            if (x < 15) {
+                const sw::Row row = (sw::Row)(1 + test_rng(r) % 6);
+                t.take(e.row(row, (int)(test_rng(r) % sw::row_values(row))));
+            } else if (x < 18) {
+                t.take(e.ask());
+            } else if (x < 22) {
+                t.take(e.pit_served(0));
+            }
+            (void)e.view();
+        }
+    t.take(e.finish());
+    const sw::Debrief &db = e.debrief();
+    if (db.score < 0 || db.score > 100) std::printf("FALLO: score %d\n", db.score), failures++;
+    return t;
+}
+
+sw::Data real_data()
+{
+    const std::filesystem::path dir = addon_dir() / "data";
+    std::vector<std::string> texts;
+    texts.push_back(read_file(dir / "eras.json"));
+    if (std::filesystem::is_directory(dir / "faults"))
+        for (const auto &entry : std::filesystem::directory_iterator(dir / "faults"))
+            if (entry.path().extension() == ".json") texts.push_back(read_file(entry.path()));
+    std::vector<std::string_view> views(texts.begin(), texts.end());
+    std::vector<std::string> errors;
+    sw::Data d = sw::load(views, errors);
+    check(errors.empty());
+    return d;
+}
+
+const sw::Fault *fault_by_id(const sw::Data &d, const std::string &id)
+{
+    for (const sw::Fault &f : d.faults)
+        if (f.id == id) return &f;
+    return nullptr;
+}
+
+// Plays from lap `from` to lap `to` (sector 0), feeding the tracker; returns the actions of the last lap.
+std::vector<Action> laps(Engine &e, Tracker &t, int from, int to)
+{
+    std::vector<Action> last;
+    for (int lap = from; lap <= to; ++lap) last = t.take(e.progress(0, lap, 0));
+    return last;
+}
+
+void engine_tests()
+{
+    using sw::Row;
+    using sw::Sys;
+    const sw::Data four = tdata({tfault("brk", Row::brake, sw::bit(Sys::bbw)), tfault("nrg", Row::energy, sw::bit(Sys::ers)),
+                                 tfault("ecu", Row::ecu, sw::bit(Sys::sensors)), tfault("col", Row::cooling, sw::bit(Sys::engine))});
+    const sw::Data one = tdata({tfault("brk", Row::brake, sw::bit(Sys::bbw))});
+
+    // --- the draw: how many ------------------------------------------------------------------------------------
+    {
+        auto histogram = [&](const sw::Data &d, Kind kind, sw::Settings st, int out[5]) {
+            for (int i = 0; i < 5; ++i) out[i] = 0;
+            for (uint64_t seed = 1; seed <= 20000; ++seed) {
+                Engine e(d, tspec(kind, 50, seed, st));
+                out[std::min(4, n_planned(e))]++;
+            }
+        };
+        auto close_to = [](int count, double p, double tol) { return std::fabs(count / 20000.0 - p) <= tol; };
+        auto mean = [](const int h[5]) { return (h[1] + 2.0 * h[2] + 3.0 * h[3] + 4.0 * h[4]) / 20000.0; };
+        int h[5];
+        histogram(four, Kind::race, {}, h); // Normal: 0-2, P 0.35/0.45/0.20
+        check(close_to(h[0], 0.35, 0.015) && close_to(h[1], 0.45, 0.015) && close_to(h[2], 0.20, 0.015) && h[3] == 0 && h[4] == 0);
+        const double normal_mean = mean(h);
+        sw::Settings few;
+        few.frequency = sw::Freq::few; // half as likely, at most 1
+        histogram(four, Kind::race, few, h);
+        check(close_to(h[1], 0.325, 0.015) && h[2] == 0 && h[3] == 0);
+        sw::Settings many;
+        many.frequency = sw::Freq::many; // up to 3
+        histogram(four, Kind::race, many, h);
+        check(h[3] > 0 && h[4] == 0 && mean(h) > normal_mean + 0.2);
+        histogram(four, Kind::qualifying, {}, h); // qualifying and sprint: at most 1
+        check(h[2] == 0 && close_to(h[1], 0.65, 0.015));
+        histogram(four, Kind::sprint, many, h);
+        check(h[2] == 0 && h[3] == 0 && h[1] > 0);
+        histogram(four, Kind::other, many, h); // practice, time trial: never
+        check(h[0] == 20000);
+        histogram(tdata(four.faults, 1.2f), Kind::race, {}, h); // x the era's reliability
+        check(std::fabs(mean(h) - normal_mean * 1.2) < 0.03);
+        sw::Settings hi, lo;
+        hi.trust = 80;
+        lo.trust = 20;
+        histogram(four, Kind::race, hi, h); // trust >= 70: x0.8
+        check(std::fabs(mean(h) - normal_mean * 0.8) < 0.03);
+        histogram(four, Kind::race, lo, h); // trust <= 30: x1.25
+        check(std::fabs(mean(h) - normal_mean * 1.25) < 0.03);
+        // Task 9: the edges themselves (70 and 30 shift, 69 and 31 do not); the same multipliers as before
+        hi.trust = 70;
+        lo.trust = 30;
+        histogram(four, Kind::race, hi, h);
+        check(std::fabs(mean(h) - normal_mean * 0.8) < 0.03);
+        histogram(four, Kind::race, lo, h);
+        check(std::fabs(mean(h) - normal_mean * 1.25) < 0.03);
+        hi.trust = 69;
+        lo.trust = 31;
+        histogram(four, Kind::race, hi, h);
+        check(std::fabs(mean(h) - normal_mean) < 1e-9);
+        histogram(four, Kind::race, lo, h);
+        check(std::fabs(mean(h) - normal_mean) < 1e-9);
+        // trust -1 is not career mode (not "<= 30")
+        sw::Settings none;
+        none.trust = -1;
+        histogram(four, Kind::race, none, h);
+        check(std::fabs(mean(h) - normal_mean) < 1e-9);
+    }
+    // --- the draw: which, and only for the player ----------------------------------------------------------------
+    {
+        bool distinct = true, ai = false;
+        for (uint64_t seed = 1; seed <= 3000; ++seed) {
+            sw::Settings many;
+            many.frequency = sw::Freq::many;
+            many.rivals = false; // the AI cars' draw is rival_tests()
+            Engine e(four, tspec(Kind::race, 50, seed, many));
+            std::set<std::string> ids;
+            std::set<int> rows;
+            for (const sw::Planned &p : e.planned()) {
+                if (p.car != 0) ai = true;
+                ids.insert(p.fault);
+                for (const sw::Fault &f : four.faults)
+                    if (f.id == p.fault) rows.insert((int)f.row);
+            }
+            if (ids.size() != e.planned().size() || rows.size() != e.planned().size()) distinct = false;
+        }
+        check(distinct);
+        check(!ai);
+        // only faults whose needs the car has: no ERS on the car -> never "nrg"
+        bool nrg = false;
+        for (uint64_t seed = 1; seed <= 3000; ++seed) {
+            Engine e(four, tspec(Kind::race, 50, seed, {}, kAllSystems & ~sw::bit(Sys::ers)));
+            for (const sw::Planned &p : e.planned())
+                if (p.fault == "nrg") nrg = true;
+        }
+        check(!nrg);
+        // only faults of the car's era
+        int other_era = 0;
+        for (uint64_t seed = 1; seed <= 2000; ++seed)
+            other_era += n_planned(Engine(four, tspec(Kind::race, 50, seed, {}, kAllSystems, sb::Era::v8_2008)));
+        check(other_era == 0);
+    }
+    // --- the shipped catalogue: eras, systems, unknown cars ----------------------------------------------------
+    {
+        const sw::Data real = real_data();
+        const uint32_t no_ers = kAllSystems & ~(sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh));
+        bool ers_on_no_ers = false, wrong_era = false, unknown_bad = false, saw_ers = false, saw_unknown = false;
+        for (uint64_t seed = 1; seed <= 4000; ++seed) {
+            sw::Settings many;
+            many.frequency = sw::Freq::many;
+            for (sb::Era era : {sb::Era::v8_2008, sb::Era::kers_2009, sb::Era::v8_2010, sb::Era::kers_drs_2011,
+                                  sb::Era::hybrid_2014, sb::Era::ground_2022, sb::Era::hybrid_2025, sb::Era::active_2026}) {
+                Engine a(real, tspec(Kind::race, 50, seed, many, no_ers, era));
+                for (const sw::Planned &p : a.planned()) {
+                    const sw::Fault *f = fault_by_id(real, p.fault);
+                    if (f && (f->needs & (sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh)))) ers_on_no_ers = true;
+                    if (f && std::find(f->eras.begin(), f->eras.end(), era) == f->eras.end()) wrong_era = true;
+                }
+                Engine b(real, tspec(Kind::race, 50, seed, many, kAllSystems, era));
+                for (const sw::Planned &p : b.planned()) {
+                    const sw::Fault *f = fault_by_id(real, p.fault);
+                    if (f && (f->needs & sw::bit(Sys::ers))) saw_ers = true;
+                    if (f && std::find(f->eras.begin(), f->eras.end(), era) == f->eras.end()) wrong_era = true;
+                }
+            }
+            // Ruling 6: an unknown car gets only faults needing common systems (never porpoising, refuel, ERS...)
+            Engine u(real, tspec(Kind::race, 50, seed, many, kAllSystems, sb::Era::unknown));
+            for (const sw::Planned &p : u.planned()) {
+                saw_unknown = true;
+                const sw::Fault *f = fault_by_id(real, p.fault);
+                if (!f || f->needs == 0 || (f->needs & ~kCommon)) unknown_bad = true;
+            }
+        }
+        check(!ers_on_no_ers);
+        check(!wrong_era);
+        check(saw_ers);
+        check(saw_unknown && !unknown_bad);
+    }
+    // --- when: 10 %-80 % of the session, stages scaled, never on the last lap ----------------------------------
+    {
+        int lo = 1000, hi = -1;
+        bool scaled50 = true, scaled30 = true;
+        for (uint64_t seed = 1; seed <= 4000; ++seed) {
+            Engine e(one, tspec(Kind::race, 50, seed));
+            for (const sw::Planned &p : e.planned()) {
+                lo = std::min(lo, p.start), hi = std::max(hi, p.start);
+                if (p.after != std::vector<int>{0, 3, 3, 3} || p.first_stage != 0) scaled50 = false;
+            }
+            Engine f(one, tspec(Kind::race, 30, seed));
+            for (const sw::Planned &p : f.planned())
+                if (p.after != std::vector<int>{0, 2, 2, 2}) scaled30 = false;
+        }
+        check(lo == 5 && hi == 40);
+        check(scaled50 && scaled30);
+        // 5 laps, 4 stages: one lap per stage, starts on lap 1 or 2 so the last stage still comes by lap 5
+        std::set<int> starts;
+        bool ok5 = true;
+        for (uint64_t seed = 1; seed <= 2000; ++seed) {
+            Engine e(one, tspec(Kind::race, 5, seed));
+            for (const sw::Planned &p : e.planned()) {
+                starts.insert(p.start);
+                if (p.after != std::vector<int>{0, 1, 1, 1} || p.first_stage != 0) ok5 = false;
+            }
+        }
+        check(ok5 && starts == std::set<int>{1, 2});
+        // 3 laps: the stages do not all fit, it starts at stage 2; 1 lap: no fault at all
+        bool ok3 = true;
+        int any3 = 0, any1 = 0;
+        for (uint64_t seed = 1; seed <= 2000; ++seed) {
+            Engine e(one, tspec(Kind::race, 3, seed));
+            for (const sw::Planned &p : e.planned()) {
+                any3++;
+                if (p.first_stage != 1 || p.start != 1) ok3 = false;
+            }
+            any1 += n_planned(Engine(one, tspec(Kind::race, 1, seed)));
+        }
+        check(ok3 && any3 > 0 && any1 == 0);
+        // 2 laps: never past stage 2 at the start, even when the last stages cannot all come (P1, 20 Dec)
+        bool ok2 = true;
+        int any2 = 0;
+        for (uint64_t seed = 1; seed <= 2000; ++seed) {
+            Engine e(one, tspec(Kind::race, 2, seed));
+            for (const sw::Planned &p : e.planned()) {
+                any2++;
+                if (p.first_stage > 1) ok2 = false;
+            }
+        }
+        check(ok2 && any2 > 0);
+        // a 3-stage fault in a short race starts at stage 1: one wrong move still leaves one stage before the last
+        {
+            const sw::Data three = tdata({tfault("drs", Row::aero, sw::bit(Sys::drs), 3)});
+            bool ok = true;
+            int any = 0;
+            for (uint64_t seed = 1; seed <= 2000; ++seed)
+                for (int n_laps : {2, 3}) {
+                    Engine e(three, tspec(Kind::race, n_laps, seed));
+                    for (const sw::Planned &p : e.planned())
+                        if (p.car == 0) {
+                            any++;
+                            if (p.first_stage != 0) ok = false;
+                        }
+                }
+            check(ok && any > 0);
+        }
+        // a fault waiting behind another starts at stage 2 at the latest, so one wrong move is not the end (P1)
+        {
+            sw::Settings many;
+            many.frequency = sw::Freq::many;
+            const uint64_t qs = seed_where(four, tspec(Kind::race, 3, 0, many), [](const Engine &e) {
+                return n_planned(e) >= 2 && e.planned()[0].start == 1 && e.planned()[1].start <= 2;
+            });
+            Engine e(four, tspec(Kind::race, 3, qs, many));
+            Tracker t;
+            laps(e, t, 1, 1); // the first one starts at stage 2; the second waits behind it
+            check(e.view().fault && e.view().stage == 2);
+            const sw::Fault *first = nullptr;
+            for (const sw::Fault &f : four.faults)
+                if (f.id == e.planned()[0].fault) first = &f;
+            check(first != nullptr);
+            if (first) t.take(e.row(first->row, first->fix_value)); // fixed on lap 1, as in the 2008 race
+            laps(e, t, 2, 2);
+            check(e.view().fault && e.view().name != (first ? first->name : "") && e.view().stage == 2);
+        }
+        // the 5-lap race played with no input: one stage per lap, the last one by lap 5, then the big pace loss
+        const uint64_t seed = seed_where(one, tspec(Kind::race, 5, 0), [](const Engine &e) {
+            return n_planned(e) == 1 && plan0(e).start == 2;
+        });
+        Engine e(one, tspec(Kind::race, 5, seed));
+        Tracker t;
+        check(t.take(e.progress(0, 1, 0)).empty());
+        auto a = t.take(e.progress(0, 2, 0));
+        check(count_act(a, Act::apply, "brk/1") == 1 && t.on("brk/1"));
+        check(e.view().fault && e.view().stage == 1 && e.view().stages == 4 && e.view().left == 1 && !e.view().sectors);
+        a = t.take(e.progress(0, 3, 0));
+        check(find_act(a, Act::remove, "brk/1") && count_act(a, Act::apply, "brk/2") == 2 && e.view().stage == 2);
+        a = t.take(e.progress(0, 4, 0));
+        check(t.on("brk/3") && !t.on("brk/2"));
+        a = t.take(e.progress(0, 5, 0));
+        check(t.on("brk/4") && t.on("brk/final") && !t.on("brk/3") && t.retires == 0 && e.view().left == 0);
+        const Action *fin = find_act(a, Act::apply, "brk/final");
+        check(fin && fin->effect.field == "engine.power_scale" && fin->effect.op == 'x' &&
+              std::fabs(fin->effect.value - 0.85f) < 1e-6f);
+        t.take(e.finish());
+        check(t.layers.empty() && t.unknown_removes == 0);
+        check(e.debrief().items.size() == 1 && item0(e).laps_to_fix == -1);
+        check(e.debrief().score == 100 - 30 - 15);
+    }
+    // --- qualifying: by sectors, never a retirement -----------------------------------------------------------
+    {
+        sw::Settings st;
+        st.retirements = true;
+        const uint64_t seed = seed_where(one, tspec(Kind::qualifying, 4, 0, st), [](const Engine &e) {
+            return n_planned(e) == 1;
+        });
+        Engine e(one, tspec(Kind::qualifying, 4, seed, st));
+        const sw::Planned p = plan0(e);
+        check(p.after == std::vector<int>{0, 1, 1, 1}); // 12 sectors: 2 * 12 / 30 -> 1
+        check(p.start >= 2 && p.start <= 9);
+        Tracker t;
+        int stage_ticks[5] = {0, 0, 0, 0, 0};
+        for (int lap = 1; lap <= 5; ++lap)
+            for (int sector = 0; sector < 3; ++sector) {
+                t.take(e.progress(0, lap, sector));
+                const int tick = (lap - 1) * 3 + sector + 1;
+                for (int s = 1; s <= 4; ++s)
+                    if (!stage_ticks[s] && t.on("brk/" + std::to_string(s))) stage_ticks[s] = tick;
+                if (e.view().fault) check(e.view().sectors);
+            }
+        check(stage_ticks[1] == p.start && stage_ticks[2] == p.start + 1 && stage_ticks[3] == p.start + 2 &&
+              stage_ticks[4] == p.start + 3);
+        check(t.retires == 0 && t.on("brk/final"));
+        t.take(e.finish());
+        check(t.layers.empty());
+        // a dsq_if_ignored fault never disqualifies in qualifying either
+        sw::Fault dsq = tfault("flow", Row::ecu, 0);
+        dsq.dsq_if_ignored = true;
+        const sw::Data dd = tdata({dsq});
+        int retires = 0;
+        for (uint64_t s = 1; s <= 200; ++s) retires += simulate(dd, tspec(Kind::qualifying, 6, s, st), s).retires;
+        check(retires == 0);
+    }
+    // --- no fault: rows do nothing, touches count once per row and lap ------------------------------------------
+    {
+        const uint64_t seed = seed_where(one, tspec(Kind::race, 20, 0), [](const Engine &e) { return n_planned(e) == 0; });
+        Engine e(one, tspec(Kind::race, 20, seed));
+        Tracker t;
+        laps(e, t, 1, 1);
+        check(t.take(e.row(Row::brake, 1)).empty());
+        check(t.take(e.row(Row::brake, 2)).empty()); // same row, same lap
+        check(t.take(e.row(Row::cooling, 1)).empty());
+        check(e.debrief().unrelated_touches == 2);
+        laps(e, t, 2, 2);
+        check(t.take(e.row(Row::brake, 0)).empty()); // back to normal on another lap: not a second touch
+        check(t.take(e.row(Row::status, 0)).empty() && t.take(e.row(Row::ask, 0)).empty()); // not touches
+        check(e.debrief().unrelated_touches == 2);
+        check(t.take(e.row(Row::brake, 3)).empty()); // a real change on another lap is
+        check(e.debrief().unrelated_touches == 3);
+        laps(e, t, 3, 20);
+        t.take(e.finish());
+        check(t.all.empty());
+        check(e.debrief().items.empty() && e.debrief().score == 97);
+    }
+    // a fault planned but not started yet: its row is still an unrelated touch, and does nothing
+    {
+        const uint64_t seed = seed_where(one, tspec(Kind::race, 30, 0), [](const Engine &e) {
+            return n_planned(e) == 1 && plan0(e).start > 5;
+        });
+        Engine e(one, tspec(Kind::race, 30, seed));
+        Tracker t;
+        laps(e, t, 1, 1);
+        check(t.take(e.row(Row::brake, 1)).empty() && e.debrief().unrelated_touches == 1);
+    }
+
+    // a seed with "brk" starting at lap 5 or later of 30 (scaled stages 2/2/2, safe after 2)
+    const auto brk_seed = [&](sw::Settings st, Kind kind = Kind::race) {
+        return seed_where(one, tspec(kind, 30, 0, st), [](const Engine &e) {
+            return n_planned(e) == 1 && plan0(e).start >= 5 && plan0(e).start <= 15;
+        });
+    };
+    // --- the start of a fault: layer, status, the hint of the setting ------------------------------------------
+    {
+        const uint64_t seed = brk_seed({});
+        sw::Settings no_rivals;
+        no_rivals.rivals = false; // the player's draw is the same either way
+        Engine e(one, tspec(Kind::race, 30, seed, no_rivals));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s - 1);
+        check(t.all.empty() && !e.view().fault);
+        auto a = t.take(e.progress(0, s, 0));
+        check(count_act(a, Act::apply, "brk/1") == 1 && find_act(a, Act::apply, "brk/1")->effect.field == "brakes.pressure");
+        const Action *st = find_act(a, Act::status);
+        check(st && st->text == "BRK" && st->tone == sw::tone_amber && st->car == 0);
+        check(message_is(a, "brk hint"));
+        check(e.view().fault && e.view().name == "BRK" && e.view().message == "brk hint" && e.view().left == 2);
+        check(count_act(a, Act::pit_hold) == 0);
+        // with rivals off the AI car never gets anything
+        check(t.take(e.progress(1, s, 0)).empty() && t.take(e.pit_served(1)).empty());
+    }
+    // --- the fix: stage off, cost on, safe_msg after safe_after laps, back to normal takes the cost off -------
+    {
+        const uint64_t seed = brk_seed({});
+        Engine e(one, tspec(Kind::race, 30, seed));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s);
+        auto a = t.take(e.row(Row::brake, 1));
+        check(find_act(a, Act::remove, "brk/1") && count_act(a, Act::apply, "brk/cost") == 1);
+        check(find_act(a, Act::apply, "brk/cost") && find_act(a, Act::apply, "brk/cost")->effect.field == "engine.power_scale");
+        check(message_is(a, "brk fixed") && !t.on("brk/1") && t.on("brk/cost"));
+        check(!e.view().fault && e.view().name == "BRK" && !e.view().safe && e.view().message == "brk fixed");
+        check(!find_act(a, Act::apply, "brk/sequel"));
+        a = laps(e, t, s + 1, s + 1);
+        check(a.empty());
+        a = laps(e, t, s + 2, s + 2); // safe_after 2
+        check(message_is(a, "brk safe") && e.view().safe && e.view().message == "brk safe" && t.on("brk/cost"));
+        laps(e, t, s + 3, s + 4); // two laps paying the cost after safe_msg
+        a = t.take(e.row(Row::brake, 0));
+        check(find_act(a, Act::remove, "brk/cost") && !t.on("brk/cost") && e.view().name.empty());
+        laps(e, t, s + 5, 30);
+        t.take(e.finish());
+        check(t.layers.empty());
+        const sw::Debrief &d = e.debrief();
+        check(d.items.size() == 1 && d.items[0].fault == "BRK" && d.items[0].laps_to_fix == 0 && d.items[0].wrong == 0 &&
+              !d.items[0].asked && !d.items[0].retired && d.items[0].cost_laps_after_safe == 2);
+        check(d.items.size() == 1 && !d.items[0].in_box); // fixed on the row and back to NORMAL: not a box reset
+        check(d.score == 100 - 2 * 2);
+    }
+    // leaving the fix before safe_msg re-opens the fault at its stage (no free fix)
+    {
+        const uint64_t seed = brk_seed({});
+        Engine e(one, tspec(Kind::race, 30, seed));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s);
+        t.take(e.row(Row::brake, 1));
+        auto a = t.take(e.row(Row::brake, 0));
+        check(find_act(a, Act::remove, "brk/cost") && t.on("brk/1") && e.view().fault && e.view().stage == 1);
+        a = t.take(e.row(Row::brake, 1));
+        check(t.on("brk/cost") && !t.on("brk/1"));
+        t.take(e.finish());
+        check(t.layers.empty() && item0(e).wrong == 0);
+    }
+    // the sequel: on at the fix, stays after the row goes back, off at finish
+    {
+        sw::Fault f = tfault("mgk", Row::energy, sw::bit(Sys::ers));
+        f.sequel = {fx("ers.max_deploy_power", 's', 0)};
+        const sw::Data d = tdata({f});
+        const uint64_t seed = seed_where(d, tspec(Kind::race, 30, 0), [](const Engine &e) { return n_planned(e) == 1; });
+        Engine e(d, tspec(Kind::race, 30, seed));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s);
+        auto a = t.take(e.row(Row::energy, 1));
+        check(find_act(a, Act::apply, "mgk/sequel") && find_act(a, Act::apply, "mgk/sequel")->effect.field ==
+                                                            "ers.max_deploy_power");
+        laps(e, t, s + 1, s + 2);
+        t.take(e.row(Row::energy, 0));
+        check(t.on("mgk/sequel") && !t.on("mgk/cost"));
+        a = t.take(e.finish());
+        check(find_act(a, Act::remove, "mgk/sequel") && t.layers.empty());
+    }
+    // --- a wrong value on the fault's row: one stage worse, every change ------------------------------------------
+    {
+        const uint64_t seed = brk_seed({});
+        Engine e(one, tspec(Kind::race, 30, seed));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s);
+        auto a = t.take(e.row(Row::brake, 2));
+        check(find_act(a, Act::remove, "brk/1") && count_act(a, Act::apply, "brk/2") == 2 && e.view().stage == 2);
+        check(message_is(a, "brk stage 2") && e.view().left == 2); // the stage timer starts again
+        check(t.take(e.row(Row::brake, 0)).empty()); // back to normal: not an error
+        check(e.view().stage == 2 && item0(e).wrong == 1);
+        a = t.take(e.row(Row::brake, 3)); // another wrong value in the same lap: counts again (no brute force)
+        check(find_act(a, Act::remove, "brk/2") && t.on("brk/3") && e.view().stage == 3 && item0(e).wrong == 2);
+        // an unrelated row does not make it worse
+        check(t.take(e.row(Row::cooling, 2)).empty() && e.view().stage == 3 && e.debrief().unrelated_touches == 1);
+        t.take(e.finish());
+        check(t.layers.empty());
+        check(e.debrief().score == 100 - 30 - 20 - 3);
+    }
+    // --- the box reset of a pit_reset fault ---------------------------------------------------------------------
+    {
+        sw::Fault f = tfault("hyd", Row::strat, sw::bit(Sys::hydraulics));
+        f.pit_reset = true;
+        f.fix_value = 4;
+        const sw::Data d = tdata({f});
+        const uint64_t seed = seed_where(d, tspec(Kind::race, 30, 0), [](const Engine &e) { return n_planned(e) == 1; });
+        {
+            Engine e(d, tspec(Kind::race, 30, seed));
+            const int s = plan0(e).start;
+            Tracker t;
+            laps(e, t, 1, s - 1);
+            check(t.take(e.pit_served(0)).empty()); // no fault yet
+            auto a = t.take(e.progress(0, s, 0));
+            const Action *ph = find_act(a, Act::pit_hold);
+            check(ph && ph->car == 0 && std::fabs(ph->seconds - 6.0f) < 1e-6f); // for the next stop, before it
+            a = t.take(e.pit_served(0));
+            check(find_act(a, Act::remove, "hyd/1") && !t.on("hyd/1") && !e.view().fault);
+            check(!find_act(a, Act::apply, "hyd/cost") && count_act(a, Act::message) == 1);
+            check(t.take(e.pit_served(0)).empty());
+            a = t.take(e.finish());
+            check(count_act(a, Act::pit_hold) == 0 && t.layers.empty()); // the hold was served
+            check(item0(e).laps_to_fix == 0);
+            check(item0(e).in_box); // the box reset fixed it
+        }
+        {
+            Engine e(d, tspec(Kind::race, 30, seed)); // fixed on the row: the hold is cleared
+            const int s = plan0(e).start;
+            Tracker t;
+            laps(e, t, 1, s);
+            auto a = t.take(e.row(Row::strat, 4));
+            const Action *ph = find_act(a, Act::pit_hold);
+            check(ph && ph->seconds == 0 && t.on("hyd/cost"));
+            laps(e, t, s + 1, s + 3); // safe_after 2: safe, then back to NORMAL (done, but not in the box)
+            t.take(e.row(Row::strat, 0));
+            check(count_act(t.take(e.finish()), Act::pit_hold) == 0);
+            check(item0(e).laps_to_fix == 0 && !item0(e).in_box);
+        }
+        {
+            Engine e(d, tspec(Kind::race, 30, seed)); // never served: finish clears the hold
+            Tracker t;
+            laps(e, t, 1, plan0(e).start);
+            auto a = t.take(e.finish());
+            const Action *ph = find_act(a, Act::pit_hold);
+            check(ph && ph->seconds == 0 && t.layers.empty());
+        }
+        // a fault without pit_reset is not fixed in the box
+        const uint64_t s2 = brk_seed({});
+        Engine e(one, tspec(Kind::race, 30, s2));
+        Tracker t;
+        auto a = laps(e, t, 1, plan0(e).start);
+        check(count_act(a, Act::pit_hold) == 0 && t.take(e.pit_served(0)).empty() && e.view().fault);
+    }
+    // --- the last stage ---------------------------------------------------------------------------------------
+    {
+        auto run_to_end = [&](const sw::Data &d, Kind kind, bool retirements, Tracker &t) {
+            sw::Settings st;
+            st.retirements = retirements;
+            const uint64_t seed = seed_where(d, tspec(kind, 30, 0, st), [](const Engine &e) {
+                return n_planned(e) == 1 && plan0(e).start <= 15;
+            });
+            Engine e(d, tspec(kind, 30, seed, st));
+            const int s = plan0(e).start;
+            laps(e, t, 1, s + 5); // stages at s, s+2, s+4, s+6
+            check(!t.on(d.faults[0].id + "/4") && t.retires == 0);
+            auto a = laps(e, t, s + 6, s + 6);
+            const std::string id = d.faults[0].id;
+            // after the last stage the row changes nothing on the car; the engineer says it is too late (P2)
+            const bool retired = t.retires > 0; // retirements on, or a dsq_if_ignored fault
+            if (!retired) {
+                check(e.view().no_fix && e.view().message.find(sw::kNoFix) != std::string::npos);
+                auto ask = t.take(e.ask());
+                check(ask.size() == 1 && ask[0].act == Act::message && ask[0].text.find(sw::kNoFix) != std::string::npos);
+            }
+            auto ra = t.take(e.row(d.faults[0].row, d.faults[0].fix_value));
+            check(count_act(ra, Act::apply) == 0 && count_act(ra, Act::remove) == 0 && count_act(ra, Act::retire) == 0);
+            if (retired) check(ra.empty());
+            else check(ra.size() == 1 && ra[0].act == Act::message && ra[0].text == sw::kNoFix);
+            laps(e, t, s + 7, 30);
+            check(item0(e).retired == (t.retires == 1));
+            t.take(e.finish());
+            check(t.layers.empty());
+            return a;
+        };
+        {
+            Tracker t; // retirements on, race: retire
+            auto a = run_to_end(one, Kind::race, true, t);
+            check(find_act(a, Act::retire) && find_act(a, Act::retire)->car == 0 && !find_act(a, Act::apply, "brk/final"));
+            check(t.retires == 1);
+        }
+        {
+            Tracker t; // sprint too
+            run_to_end(one, Kind::sprint, true, t);
+            check(t.retires == 1);
+        }
+        {
+            Tracker t; // retirements off: the big pace loss until the end
+            auto a = run_to_end(one, Kind::race, false, t);
+            check(!find_act(a, Act::retire) && find_act(a, Act::apply, "brk/final") && find_act(a, Act::apply, "brk/4"));
+            const Action *st = find_act(a, Act::status);
+            check(st && st->tone == sw::tone_red);
+        }
+        sw::Fault dsq = tfault("flow", Row::ecu, sw::bit(Sys::flow_sensor));
+        dsq.dsq_if_ignored = true;
+        const sw::Data dd = tdata({dsq});
+        {
+            Tracker t; // dsq_if_ignored: retire even with retirements off (the 2014 rule)
+            run_to_end(dd, Kind::race, false, t);
+            check(t.retires == 1 && !t.on("flow/final"));
+        }
+        {
+            Tracker t; // ... but never in qualifying
+            sw::Settings st;
+            const uint64_t seed = seed_where(dd, tspec(Kind::qualifying, 10, 0, st), [](const Engine &e) {
+                return n_planned(e) == 1;
+            });
+            t = simulate(dd, tspec(Kind::qualifying, 10, seed, st), 0);
+            check(t.retires == 0);
+        }
+        // the debrief of a retirement
+        Tracker t;
+        run_to_end(one, Kind::race, true, t);
+    }
+    // --- hints: the setting's level; ask() raises it one level and is recorded ---------------------------------
+    {
+        sw::Settings blind;
+        blind.hints = sw::Hints::blind;
+        const uint64_t seed = brk_seed(blind);
+        Engine e(one, tspec(Kind::race, 30, seed, blind));
+        const int s = plan0(e).start;
+        Tracker t;
+        check(message_is(t.take(e.ask()), "All systems look normal.") && e.debrief().items.empty());
+        auto a = laps(e, t, 1, s);
+        check(message_is(a, "brk blind") && e.view().message == "brk blind");
+        a = t.take(e.ask());
+        check(message_is(a, "brk hint") && e.view().message == "brk hint" && item0(e).asked);
+        a = t.take(e.ask());
+        check(message_is(a, "brk eng"));
+        a = t.take(e.ask()); // already the engineer's procedure: repeated, no extra cost
+        check(message_is(a, "brk eng"));
+        // a later stage keeps the asked level
+        a = laps(e, t, s + 1, s + 2);
+        check(message_is(a, "brk stage 2 brk eng"));
+        t.take(e.row(Row::brake, 1));
+        t.take(e.finish());
+        check(e.debrief().score == 100 - 5 * 2 - 8 * 2);
+    }
+    {
+        sw::Settings eng;
+        eng.hints = sw::Hints::engineer;
+        const uint64_t seed = brk_seed(eng);
+        Engine e(one, tspec(Kind::race, 30, seed, eng));
+        Tracker t;
+        auto a = laps(e, t, 1, plan0(e).start);
+        check(message_is(a, "brk stage 1 brk eng"));
+        a = t.take(e.ask());
+        check(message_is(a, "brk stage 1 brk eng") && !item0(e).asked);
+        t.take(e.finish());
+        check(e.debrief().score == 100 - 30);
+    }
+    // --- Task 9: the team's trust moves the hint level (>= 70 one level clearer, <= 30 one level poorer, within
+    // engineer..blind; -1 is not career mode); ASK ENGINEER still raises it one level on top -------------------------
+    {
+        // the opening line of the fault for a hints setting and a trust; "" when no brk fault starts
+        auto opening = [&](sw::Hints h, int trust, int asks = 0) {
+            sw::Settings st;
+            st.hints = h;
+            st.trust = trust;
+            st.rivals = false;
+            const uint64_t seed = brk_seed(st);
+            Engine e(one, tspec(Kind::race, 30, seed, st));
+            Tracker t;
+            auto a = laps(e, t, 1, plan0(e).start);
+            const Action *m = find_act(a, Act::message);
+            std::string out = m ? m->text : "";
+            for (int i = 0; i < asks; ++i) {
+                a = t.take(e.ask());
+                m = find_act(a, Act::message);
+                out = m ? m->text : "";
+            }
+            return out;
+        };
+        check(opening(sw::Hints::hint, -1) == "brk hint");               // not career mode: the setting
+        check(opening(sw::Hints::hint, 50) == "brk hint");
+        check(opening(sw::Hints::hint, 69) == "brk hint");
+        check(opening(sw::Hints::hint, 70) == "brk stage 1 brk eng");    // >= 70: one level clearer
+        check(opening(sw::Hints::hint, 100) == "brk stage 1 brk eng");
+        check(opening(sw::Hints::blind, 70) == "brk hint");
+        check(opening(sw::Hints::engineer, 90) == "brk stage 1 brk eng"); // never above Engineer
+        check(opening(sw::Hints::hint, 31) == "brk hint");
+        check(opening(sw::Hints::hint, 30) == "brk blind");              // <= 30: one level poorer
+        check(opening(sw::Hints::hint, 0) == "brk blind");
+        check(opening(sw::Hints::engineer, 30) == "brk hint");
+        check(opening(sw::Hints::blind, 10) == "brk blind");             // never below Blind
+        // ASK ENGINEER raises the shifted level one on top
+        check(opening(sw::Hints::blind, 10, 1) == "brk hint");
+        check(opening(sw::Hints::blind, 10, 2) == "brk eng");
+        check(opening(sw::Hints::hint, 30, 1) == "brk hint");
+        check(opening(sw::Hints::blind, 70, 1) == "brk eng");
+        // at the engineer's level already (trust >= 70 on Hint): asking is free and not recorded
+        {
+            sw::Settings st;
+            st.trust = 75;
+            st.rivals = false;
+            Engine e(one, tspec(Kind::race, 30, brk_seed(st), st));
+            Tracker t;
+            laps(e, t, 1, plan0(e).start);
+            check(message_is(t.take(e.ask()), "brk stage 1 brk eng") && !item0(e).asked);
+        }
+    }
+    // --- the score, all of it -----------------------------------------------------------------------------------
+    {
+        sw::Settings blind;
+        blind.hints = sw::Hints::blind;
+        const uint64_t seed = brk_seed(blind);
+        Engine e(one, tspec(Kind::race, 30, seed, blind));
+        const int s = plan0(e).start;
+        Tracker t;
+        laps(e, t, 1, s);
+        t.take(e.ask());                // -8
+        t.take(e.row(Row::brake, 3));   // -10, stage 2
+        t.take(e.row(Row::cooling, 1)); // -3
+        laps(e, t, s + 1, s + 1);
+        t.take(e.row(Row::brake, 1)); // fixed 1 lap after it started: -5
+        laps(e, t, s + 2, s + 4);     // safe at s+3, one lap paying after: -2
+        t.take(e.row(Row::brake, 0));
+        laps(e, t, s + 5, 30);
+        t.take(e.finish());
+        const sw::Debrief &d = e.debrief();
+        check(d.items.size() == 1 && d.items[0].laps_to_fix == 1 && d.items[0].wrong == 1 && d.items[0].asked &&
+              d.items[0].cost_laps_after_safe == 1 && d.unrelated_touches == 1);
+        check(d.score == 100 - 8 - 10 - 3 - 5 - 2);
+        check(t.layers.empty());
+    }
+    // --- finish(): nothing stays on; later calls do nothing ----------------------------------------------------
+    {
+        const uint64_t seed = brk_seed({});
+        Engine e(one, tspec(Kind::race, 30, seed));
+        Tracker t;
+        laps(e, t, 1, plan0(e).start + 2);
+        check(!t.layers.empty());
+        t.take(e.finish());
+        check(t.layers.empty() && t.unknown_removes == 0);
+        check(t.take(e.finish()).empty() && t.take(e.progress(0, 29, 0)).empty() && t.take(e.row(Row::brake, 1)).empty());
+        check(t.take(e.ask()).empty() && t.take(e.pit_served(0)).empty());
+    }
+    // --- several faults: never two at once, each on its own row ------------------------------------------------
+    {
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        many.retirements = true;
+        bool overlap = false;
+        int multi = 0;
+        for (uint64_t seed = 1; seed <= 600; ++seed) {
+            Engine e(four, tspec(Kind::race, 50, seed, many));
+            if (n_planned(e) < 2) continue;
+            multi++;
+            Tracker t;
+            for (int lap = 1; lap <= 51; ++lap) {
+                t.take(e.progress(0, lap, 0));
+                int active = 0;
+                for (const auto &[k, v] : t.layers) {
+                    const size_t slash = k.find('/');
+                    const std::string tail = k.substr(slash + 1);
+                    if (tail == "1" || tail == "2" || tail == "3") active++;
+                }
+                if (active > 1) overlap = true;
+                const sw::EngineView v = e.view(); // fix whatever is active straight away
+                if (v.fault && v.stage < v.stages)
+                    for (const sw::Fault &f : four.faults)
+                        if (f.name == v.name) t.take(e.row(f.row, f.fix_value));
+            }
+            t.take(e.finish());
+            if (!t.layers.empty()) std::printf("FALLO: seed %llu leaves layers\n", (unsigned long long)seed), failures++;
+        }
+        check(multi > 50 && !overlap);
+    }
+    // --- whole sessions with random inputs: determinism, allowed fields, nothing left on ----------------------
+    {
+        const sw::Data real = real_data();
+        int bad = 0, unknown = 0, left = 0, ai_off = 0, ai_on = 0, quali_retires = 0, quali_ai = 0,
+            sessions_with_actions = 0, ai_retires_off = 0, ai_retires_on = 0, player_moved = 0, rival_on_player = 0;
+        for (uint64_t seed = 1; seed <= 1500; ++seed) {
+            sw::Settings st;
+            st.frequency = (sw::Freq)(seed % 3);
+            st.hints = (sw::Hints)((seed / 3) % 3);
+            st.retirements = (seed / 9) % 2;
+            st.trust = (int)(seed % 5) * 25 - 1;
+            st.rivals = (seed / 18) % 2 == 0;
+            const Kind kind = (Kind)(seed % 3);
+            const sb::Era eras[] = {sb::Era::v8_2008, sb::Era::hybrid_2014, sb::Era::ground_2022, sb::Era::hybrid_2025,
+                                    sb::Era::unknown};
+            const sw::SessionSpec s = tgrid(kind, 3 + (int)(seed % 40), seed, st, 5, eras[seed % 5]);
+            const Tracker t = simulate(real, s, seed * 7);
+            bad += t.bad_fields;
+            unknown += t.unknown_removes;
+            left += (int)t.layers.size();
+            (st.rivals ? ai_on : ai_off) += t.ai_actions;
+            (st.retirements ? ai_retires_on : ai_retires_off) += t.ai_retires;
+            if (kind == Kind::qualifying) quali_retires += t.retires, quali_ai += t.ai_actions;
+            if (!t.all.empty()) sessions_with_actions++;
+            for (const Action &x : t.all)
+                if (x.car == 0 && (x.act == Act::rival_notice || x.key.find("/rival") != std::string::npos))
+                    rival_on_player++;
+            if (seed % 50 == 0) check(serial(t.all) == serial(simulate(real, s, seed * 7).all)); // same seed, same actions
+            // the player's session is the same with the rivals on or off
+            sw::SessionSpec flip = s;
+            flip.settings.rivals = !st.rivals;
+            if (serial(of_car(t.all, 0)) != serial(of_car(simulate(real, flip, seed * 7).all, 0))) player_moved++;
+        }
+        check(bad == 0);
+        check(unknown == 0);
+        check(left == 0); // the AI cars' layers too
+        check(ai_off == 0 && ai_on > 0);
+        check(ai_retires_off == 0 && ai_retires_on > 0);
+        check(quali_retires == 0 && quali_ai == 0);
+        check(rival_on_player == 0 && player_moved == 0);
+        check(sessions_with_actions > 500);
+        // and another seed gives another session
+        const sw::SessionSpec a = tspec(Kind::race, 40, 11), b = tspec(Kind::race, 40, 12);
+        check(serial(simulate(real, a, 1).all) != serial(simulate(real, b, 1).all) ||
+              Engine(real, a).planned().size() + Engine(real, b).planned().size() == 0);
+    }
+}
+
+// The player's actions over 300 whole sessions of a 5-AI grid with rivals on, as one hash. kPlayerDigest is what the
+// engine gave before Task 7 (no rival faults at all): adding the rivals must not change a single player action.
+// Task 9 moved it on purpose: the sessions run with trust 24/74/99, whose engineer lines are now one hint level
+// poorer/clearer (Ruling 3). Before Task 9: 0x40f70ee67ec5a065 (the same engine with the trust shift left out).
+// 20 Dec, after the first game test, moved on purpose again: a fault starts at stage 2 at the latest (P1) and the
+// engineer says when it is past saving (P2). Before: 0x5f562b6b68b7b780.
+constexpr uint64_t kPlayerDigest = 0xf1968d2d60413301ull;
+uint64_t player_digest(const sw::Data &real)
+{
+    uint64_t h = 0;
+    for (uint64_t seed = 1; seed <= 300; ++seed) {
+        sw::Settings st;
+        st.frequency = (sw::Freq)(seed % 3);
+        st.hints = (sw::Hints)((seed / 3) % 3);
+        st.retirements = (seed / 9) % 2;
+        st.trust = (int)(seed % 5) * 25 - 1;
+        const Kind kind = (Kind)(seed % 3);
+        const sb::Era eras[] = {sb::Era::v8_2008, sb::Era::hybrid_2014, sb::Era::ground_2022, sb::Era::hybrid_2025,
+                                sb::Era::unknown};
+        const Tracker t = simulate(real, tgrid(kind, 3 + (int)(seed % 40), seed, st, 5, eras[seed % 5]), seed * 7);
+        h = h * 31 + fnv(serial(of_car(t.all, 0)));
+    }
+    return h;
+}
+
+int n_rival(const Engine &e)
+{
+    int n = 0;
+    for (const sw::Planned &p : e.planned())
+        if (p.car != 0) n++;
+    return n;
+}
+
+const sw::Planned *rival_plan(const Engine &e)
+{
+    for (const sw::Planned &p : e.planned())
+        if (p.car != 0) return &p;
+    return nullptr;
+}
+
+// The first AI car's plan; a dummy one (and a failure) when there is none.
+const sw::Planned &rival0(const Engine &e)
+{
+    static const sw::Planned dummy{1, "", 5, 0, {0, 2, 2, 2}};
+    if (const sw::Planned *p = rival_plan(e)) return *p;
+    std::printf("FALLO: no rival planned\n");
+    failures++;
+    return dummy;
+}
+
+const Action *find_car_act(const std::vector<Action> &a, Act k, int car)
+{
+    for (const Action &x : a)
+        if (x.act == k && x.car == car) return &x;
+    return nullptr;
+}
+
+// Task 7: the rivals' faults.
+void rival_tests()
+{
+    using sw::Row;
+    using sw::Sys;
+    const std::string dot = "\xC2\xB7";
+    auto paced = [](sw::Fault f, float pace) {
+        f.rival_pace = pace;
+        return f;
+    };
+    const sw::Data four = tdata({paced(tfault("brk", Row::brake, sw::bit(Sys::bbw)), 0.6f),
+                                 paced(tfault("nrg", Row::energy, sw::bit(Sys::ers)), 1.2f),
+                                 paced(tfault("ecu", Row::ecu, sw::bit(Sys::sensors)), 0.5f),
+                                 paced(tfault("col", Row::cooling, sw::bit(Sys::engine)), 0.7f)});
+    const sw::Data one = tdata({paced(tfault("brk", Row::brake, sw::bit(Sys::bbw)), 0.6f)});
+    const sw::Data real = real_data();
+
+    // --- the player's draw does not move: same actions as before Task 7 -----------------------------------------
+    {
+        const uint64_t d = player_digest(real);
+        if (d != kPlayerDigest) std::printf("  player digest %016llx\n", (unsigned long long)d);
+        check(d == kPlayerDigest);
+    }
+
+    // --- how many: 0-3 per session in Normal, scaled like the player --------------------------------------------
+    {
+        auto histogram = [&](const sw::Data &d, Kind kind, sw::Settings st, int out[6]) {
+            for (int i = 0; i < 6; ++i) out[i] = 0;
+            for (uint64_t seed = 1; seed <= 20000; ++seed) out[std::min(5, n_rival(Engine(d, tgrid(kind, 50, seed, st))))]++;
+        };
+        auto close_to = [](int count, double p, double tol) { return std::fabs(count / 20000.0 - p) <= tol; };
+        auto mean = [](const int h[6]) { return (h[1] + 2.0 * h[2] + 3.0 * h[3] + 4.0 * h[4] + 5.0 * h[5]) / 20000.0; };
+        int h[6];
+        histogram(four, Kind::race, {}, h); // Normal: 0-3, P 0.25/0.40/0.25/0.10
+        check(close_to(h[0], 0.25, 0.015) && close_to(h[1], 0.40, 0.015) && close_to(h[2], 0.25, 0.015) &&
+              close_to(h[3], 0.10, 0.01) && h[4] == 0 && h[5] == 0);
+        const double normal_mean = mean(h);
+        sw::Settings few, many;
+        few.frequency = sw::Freq::few; // half as likely, at most 1
+        many.frequency = sw::Freq::many; // up to 4
+        histogram(four, Kind::race, few, h);
+        check(close_to(h[1], 0.375, 0.015) && h[2] == 0);
+        histogram(four, Kind::race, many, h);
+        check(h[4] > 0 && h[5] == 0 && mean(h) > normal_mean + 0.4);
+        histogram(four, Kind::sprint, many, h); // sprint: at most 1, like the player
+        check(h[1] > 0 && h[2] == 0);
+        histogram(four, Kind::qualifying, many, h); // qualifying: the rivals get none
+        check(h[0] == 20000);
+        histogram(four, Kind::other, many, h);
+        check(h[0] == 20000);
+        histogram(tdata(four.faults, 1.2f), Kind::race, {}, h); // x the era's reliability
+        check(std::fabs(mean(h) - normal_mean * 1.2) < 0.04);
+        sw::Settings lo;
+        lo.trust = 20; // the team's trust is the player's: it does not move the rivals
+        histogram(four, Kind::race, lo, h);
+        check(std::fabs(mean(h) - normal_mean) < 1e-9);
+        // never two faults on one AI car, and a fault on an AI car only once per session
+        bool twice = false;
+        for (uint64_t seed = 1; seed <= 3000; ++seed) {
+            Engine e(four, tgrid(Kind::race, 50, seed, many));
+            std::set<int> cars;
+            for (const sw::Planned &p : e.planned())
+                if (p.car != 0 && !cars.insert(p.car).second) twice = true;
+        }
+        check(!twice);
+        // a grid of one AI car still gets at most one
+        int one_car_max = 0;
+        for (uint64_t seed = 1; seed <= 3000; ++seed)
+            one_car_max = std::max(one_car_max, n_rival(Engine(four, tgrid(Kind::race, 50, seed, many, 1))));
+        check(one_car_max == 1);
+    }
+
+    // --- rivals off: nothing is ever drawn for, or done to, an AI car ------------------------------------------
+    {
+        sw::Settings off;
+        off.rivals = false;
+        off.frequency = sw::Freq::many;
+        off.retirements = true;
+        int planned = 0, ai = 0;
+        for (uint64_t seed = 1; seed <= 400; ++seed) {
+            planned += n_rival(Engine(four, tgrid(Kind::race, 30, seed, off, 5)));
+            ai += simulate(four, tgrid(Kind::race, 30, seed, off, 5), seed).ai_actions;
+        }
+        check(planned == 0 && ai == 0);
+    }
+
+    // --- which: the AI car's own era and systems, Ruling 6, never a fault with no rival_pace ------------------
+    {
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        bool nrg = false, other_era = false, unpaced = false;
+        const sw::Data mixed = tdata({paced(tfault("brk", Row::brake, sw::bit(Sys::bbw)), 0.6f),
+                                      tfault("zero", Row::ecu, sw::bit(Sys::sensors))}); // rival_pace 0
+        for (uint64_t seed = 1; seed <= 3000; ++seed) {
+            for (const sw::Planned &p : Engine(four, tgrid(Kind::race, 50, seed, many, 19, sb::Era::hybrid_2014,
+                                                           kAllSystems & ~sw::bit(Sys::ers))).planned())
+                if (p.fault == "nrg") nrg = true;
+            if (n_rival(Engine(four, tgrid(Kind::race, 50, seed, many, 19, sb::Era::v8_2008)))) other_era = true;
+            for (const sw::Planned &p : Engine(mixed, tgrid(Kind::race, 50, seed, many)).planned())
+                if (p.car != 0 && p.fault == "zero") unpaced = true;
+        }
+        check(!nrg && !other_era && !unpaced);
+        bool unknown_bad = false, saw_unknown = false, ers_bad = false;
+        const uint32_t no_ers = kAllSystems & ~(sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh));
+        for (uint64_t seed = 1; seed <= 1500; ++seed) {
+            for (const sw::Planned &p : Engine(real, tgrid(Kind::race, 50, seed, many, 19, sb::Era::unknown)).planned()) {
+                if (p.car == 0) continue;
+                saw_unknown = true;
+                const sw::Fault *f = fault_by_id(real, p.fault);
+                if (!f || f->needs == 0 || (f->needs & ~kCommon)) unknown_bad = true;
+            }
+            for (const sw::Planned &p :
+                 Engine(real, tgrid(Kind::race, 50, seed, many, 19, sb::Era::hybrid_2025, no_ers)).planned()) {
+                const sw::Fault *f = fault_by_id(real, p.fault);
+                if (f && (f->needs & (sw::bit(Sys::ers) | sw::bit(Sys::kers) | sw::bit(Sys::mguh)))) ers_bad = true;
+            }
+        }
+        check(saw_unknown && !unknown_bad && !ers_bad);
+    }
+
+    // --- the notice texts and the pace ------------------------------------------------------------------------
+    {
+        check(sw::rival_issue_text("VER", 0.8f) == "ISSUE " + dot + " VER " + dot + " -0.8 S/LAP");
+        check(sw::rival_issue_text("ALO", 1.0f) == "ISSUE " + dot + " ALO " + dot + " -1.0 S/LAP");
+        sw::Fault mguk = tfault("mguk", Row::energy, sw::bit(Sys::ers));
+        check(sw::rival_retired_text("ALO", mguk) == "RETIRED " + dot + " ALO " + dot + " MGU-K");
+        sw::Fault porp = tfault("porpoising_long", Row::strat, 0); // no needs: the fault's name, 10 columns
+        check(sw::rival_retired_text("HAM", porp) == "RETIRED " + dot + " HAM " + dot + " PORPOISING");
+        check(sw::rival_retired_text("HAM", tfault("x", Row::ecu, sw::bit(Sys::fuel) | sw::bit(Sys::refuel))) ==
+              "RETIRED " + dot + " HAM " + dot + " REFUEL"); // the most specific system it needs
+        check(std::fabs(sw::rival_scale(0.6f) - 0.94f) < 1e-6f && std::fabs(sw::rival_scale(1.2f) - 0.88f) < 1e-6f);
+        check(std::fabs(sw::rival_scale(5.0f) - 0.80f) < 1e-6f && std::fabs(sw::rival_scale(0.05f) - 0.99f) < 1e-6f);
+        // every shipped fault fits the widget line with any code, and has a glyph for every character
+        for (const sw::Fault &f : real.faults)
+            for (const char *code : {"VER", "CAR21"}) {
+                const std::string a = sw::rival_issue_text(code, f.rival_pace), b = sw::rival_retired_text(code, f);
+                if (sw::columns(a) > sw::kCols || sw::columns(b) > sw::kCols || sw::lcd_text(a) != a ||
+                    sw::lcd_text(b) != b)
+                    std::printf("FALLO: rival notice of %s: \"%s\" / \"%s\"\n", f.id.c_str(), a.c_str(), b.c_str()),
+                        failures++;
+            }
+    }
+
+    // --- one rival fault: the pace loss and the notice, then it recovers (retirements off) ---------------------
+    const auto rival_seed = [&](Kind kind, sw::Settings st, bool retires = false) {
+        return seed_where(one, tgrid(kind, 30, 0, st, 1), [retires](const Engine &e) {
+            const sw::Planned *p = rival_plan(e);
+            return n_planned(e) == 0 && p && p->start >= 5 && p->start <= 15 && p->retires == retires;
+        });
+    };
+    {
+        const uint64_t seed = rival_seed(Kind::race, {});
+        Engine e(one, tgrid(Kind::race, 30, seed, {}, 1));
+        const sw::Planned p = rival0(e);
+        check(p.car == 1 && p.fault == "brk" && p.after == std::vector<int>{0, 2, 2, 2} && p.first_stage == 0);
+        Tracker t;
+        for (int lap = 1; lap < p.start; ++lap) check(t.take(e.progress(1, lap, 0)).empty());
+        auto a = t.take(e.progress(1, p.start, 0));
+        const Action *ap = find_act(a, Act::apply, "brk/rival");
+        check(count_act(a, Act::apply) == 1 && ap && ap->car == 1 && ap->effect.field == "engine.power_scale" &&
+              ap->effect.op == 'x' && std::fabs(ap->effect.value - 0.94f) < 1e-6f);
+        const Action *n = find_act(a, Act::rival_notice);
+        check(n && n->car == 1 && n->text == "ISSUE " + dot + " R01 " + dot + " -0.6 S/LAP");
+        check(a.size() == 2); // no status, message, row tone or pit hold: those are the player's
+        check(!e.view().fault && e.view().name.empty() && e.debrief().items.empty());
+        // the player's inputs do nothing to it
+        check(t.take(e.row(Row::brake, 1)).empty() && t.take(e.pit_served(1)).empty());
+        check(message_is(t.take(e.ask()), "All systems look normal."));
+        check(t.on("brk/rival", 1));
+        for (int lap = p.start + 1; lap < p.start + 6; ++lap) check(t.take(e.progress(1, lap, 0)).empty());
+        a = t.take(e.progress(1, p.start + 6, 0)); // its last stage: it recovers
+        check(find_act(a, Act::remove, "brk/rival") && a.size() == 1 && !t.on("brk/rival", 1) && t.retires == 0);
+        for (int lap = p.start + 7; lap <= 31; ++lap) check(t.take(e.progress(1, lap, 0)).empty());
+        check(t.take(e.finish()).empty() && t.layers.empty() && t.unknown_removes == 0);
+        // the rival's fault is not in the player's debrief (the brake row change above is the player's own touch)
+        check(e.debrief().items.empty() && e.debrief().unrelated_touches == 1 && e.debrief().score == 99);
+    }
+    // finish() in the middle takes the rival's layer off
+    {
+        const uint64_t seed = rival_seed(Kind::race, {});
+        Engine e(one, tgrid(Kind::race, 30, seed, {}, 1));
+        Tracker t;
+        for (int lap = 1; lap <= rival0(e).start + 1; ++lap) t.take(e.progress(1, lap, 0));
+        check(t.on("brk/rival", 1));
+        auto a = t.take(e.finish());
+        check(find_act(a, Act::remove, "brk/rival") && t.layers.empty() && count_act(a, Act::pit_hold) == 0);
+    }
+    // --- retirements on: the last stage retires it when its draw says so (race and sprint; Ruling 9) -----------
+    for (Kind kind : {Kind::race, Kind::sprint}) {
+        sw::Settings st;
+        st.retirements = true;
+        const uint64_t seed = rival_seed(kind, st, true);
+        Engine e(one, tgrid(kind, 30, seed, st, 1));
+        const sw::Planned p = rival0(e);
+        Tracker t;
+        for (int lap = 1; lap < p.start + 6; ++lap) t.take(e.progress(1, lap, 0));
+        check(t.retires == 0 && t.on("brk/rival", 1));
+        auto a = t.take(e.progress(1, p.start + 6, 0));
+        const Action *r = find_car_act(a, Act::retire, 1);
+        const Action *n = find_act(a, Act::rival_notice);
+        check(r && n && n->car == 1 && n->text == "RETIRED " + dot + " R01 " + dot + " BBW");
+        check(find_act(a, Act::remove, "brk/rival") && t.layers.empty());
+        check(!find_act(a, Act::status) && !find_act(a, Act::message));
+        for (int lap = p.start + 7; lap <= 31; ++lap) check(t.take(e.progress(1, lap, 0)).empty()); // out
+        check(t.take(e.finish()).empty() && t.retires == 1);
+        check(e.debrief().items.empty());
+    }
+    // ... and when it does not, the car recovers even with retirements on
+    {
+        sw::Settings st;
+        st.retirements = true;
+        const uint64_t seed = rival_seed(Kind::race, st, false);
+        Engine e(one, tgrid(Kind::race, 30, seed, st, 1));
+        const sw::Planned p = rival0(e);
+        Tracker t;
+        for (int lap = 1; lap < p.start + 6; ++lap) t.take(e.progress(1, lap, 0));
+        check(t.on("brk/rival", 1));
+        auto a = t.take(e.progress(1, p.start + 6, 0));
+        check(find_act(a, Act::remove, "brk/rival") && a.size() == 1 && t.retires == 0 && t.layers.empty());
+    }
+    // Ruling 9: with retirements on, 40 % of the rival faults retire the car; off, none; the start does not move
+    {
+        sw::Settings on, off;
+        on.retirements = true;
+        int faults = 0, retiring = 0, moved = 0, off_retiring = 0;
+        for (uint64_t seed = 1; seed <= 20000; ++seed) {
+            const Engine a(four, tgrid(Kind::race, 50, seed, on)), b(four, tgrid(Kind::race, 50, seed, off));
+            for (const sw::Planned &p : a.planned())
+                if (p.car != 0) faults++, retiring += p.retires;
+            for (const sw::Planned &p : b.planned()) off_retiring += p.car != 0 && p.retires;
+            if (a.planned().size() != b.planned().size()) moved++;
+            else
+                for (size_t i = 0; i < a.planned().size(); ++i)
+                    if (a.planned()[i].car != b.planned()[i].car || a.planned()[i].start != b.planned()[i].start ||
+                        a.planned()[i].fault != b.planned()[i].fault)
+                        moved++;
+        }
+        check(faults > 10000 && std::fabs(retiring / double(faults) - 0.4) < 0.015);
+        check(off_retiring == 0 && moved == 0);
+        // what actually happens: the retirements over the rival faults that started, shipped catalogue
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        many.retirements = true;
+        int started = 0, retired = 0;
+        for (uint64_t seed = 1; seed <= 1500; ++seed) {
+            const Tracker t = simulate(real, tgrid(Kind::race, 30, seed, many, 19), seed);
+            for (const Action &x : t.all)
+                if (x.act == Act::rival_notice && x.text.rfind("ISSUE", 0) == 0) started++;
+            retired += t.ai_retires;
+        }
+        check(started > 1000 && std::fabs(retired / double(started) - 0.4) < 0.05);
+        // qualifying: never (no rival faults at all)
+        int quali = 0;
+        for (uint64_t seed = 1; seed <= 2000; ++seed) quali += n_rival(Engine(four, tgrid(Kind::qualifying, 10, seed, many)));
+        check(quali == 0);
+    }
+    // a dsq_if_ignored fault does not retire a rival with retirements off (that rule is the player's)
+    {
+        sw::Fault f = paced(tfault("flow", Row::ecu, sw::bit(Sys::flow_sensor)), 0.3f);
+        f.dsq_if_ignored = true;
+        const sw::Data dd = tdata({f});
+        int retires = 0, ai = 0;
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        for (uint64_t seed = 1; seed <= 400; ++seed) {
+            const Tracker t = simulate(dd, tgrid(Kind::race, 30, seed, many, 5), seed);
+            retires += t.ai_retires;
+            ai += t.ai_actions;
+        }
+        check(ai > 0 && retires == 0);
+    }
+    // split screen: a second human (not the player) never gets a rival fault; the AI cars still do
+    {
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        int human_plans = 0, ai_plans = 0;
+        for (uint64_t seed = 1; seed <= 2000; ++seed) {
+            sw::SessionSpec s = tgrid(Kind::race, 30, seed, many, 3);
+            s.cars[1].human = true;
+            Engine e(four, s);
+            for (const sw::Planned &p : e.planned()) {
+                if (p.car == 1) human_plans++;
+                else if (p.car != 0) ai_plans++;
+            }
+        }
+        check(human_plans == 0 && ai_plans > 100);
+        int only_human = 0; // the only other car is a human: no rival at all
+        for (uint64_t seed = 1; seed <= 2000; ++seed) {
+            sw::SessionSpec s = tgrid(Kind::race, 30, seed, many, 1);
+            s.cars[1].human = true;
+            only_human += n_rival(Engine(four, s));
+        }
+        check(only_human == 0);
+    }
+    // a car with no code is "CAR<n>"
+    {
+        sw::SessionSpec s = tgrid(Kind::race, 30, 0, {}, 1);
+        s.cars[1].code.clear();
+        s.cars[1].car = 7;
+        const uint64_t seed = seed_where(one, s, [](const Engine &e) { return rival_plan(e) != nullptr; });
+        s.seed = seed;
+        Engine e(one, s);
+        Tracker t;
+        std::string text;
+        for (int lap = 1; lap <= 31 && text.empty(); ++lap) {
+            const std::vector<Action> a = t.take(e.progress(7, lap, 0));
+            if (const Action *n = find_act(a, Act::rival_notice)) text = n->text;
+        }
+        check(text == "ISSUE " + dot + " CAR7 " + dot + " -0.6 S/LAP");
+    }
+    // the shipped catalogue, a 5-lap race: rival faults fit, and come off
+    {
+        sw::Settings many;
+        many.frequency = sw::Freq::many;
+        int with = 0, left = 0;
+        for (uint64_t seed = 1; seed <= 500; ++seed) {
+            const Tracker t = simulate(real, tgrid(Kind::race, 5, seed, many, 19), seed);
+            if (t.ai_actions) with++;
+            left += (int)t.layers.size();
+        }
+        check(with > 100 && left == 0);
+    }
+}
+} // namespace
+
+// --- the steering-wheel widget (Task 5): the pure model, its layout and the glyph table ------------------------
+namespace wt {
+using sw::Ink;
+using sw::Led;
+using sw::WidgetInput;
+using sw::WidgetMode;
+
+std::string leds(const sw::WidgetModel &m) // "GGGAA.....": one letter per LED
+{
+    std::string s;
+    for (Led l : m.leds)
+        s += l == Led::green ? 'G' : l == Led::amber ? 'A' : l == Led::red ? 'R' : l == Led::blue ? 'B' : '.';
+    return s;
+}
+
+WidgetInput on(double now = 0)
+{
+    WidgetInput in;
+    in.mode = WidgetMode::on;
+    in.now = now;
+    return in;
+}
+
+sw::EngineView fault(int stage, int stages, int left, bool sectors = false)
+{
+    sw::EngineView v;
+    v.fault = true;
+    v.name = "ENGINE TEMP";
+    v.stage = stage;
+    v.stages = stages;
+    v.left = left;
+    v.sectors = sectors;
+    v.message = "Water temp is climbing, 125 degrees and rising.";
+    return v;
+}
+
+bool all_glyphs(std::string_view s)
+{
+    for (uint32_t cp : sw::codepoints(s))
+        if (!sw::glyph(cp)) {
+            std::printf("  no glyph for U+%04X in \"%.*s\"\n", cp, int(s.size()), s.data());
+            return false;
+        }
+    return true;
+}
+
+bool model_glyphs(const sw::WidgetModel &m)
+{
+    bool ok = all_glyphs(m.title) && all_glyphs(m.right) && all_glyphs(m.message) && all_glyphs(m.rival);
+    for (double t : {0.0, 3.0, 6.0, 9.0})
+        for (const sw::LcdLine &l : sw::layout(m, sw::kCols, t)) ok = ok && all_glyphs(l.left) && all_glyphs(l.right);
+    return ok;
+}
+
+std::string upper(std::string s)
+{
+    for (char &c : s)
+        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+    return s;
+}
+
+void model_tests(std::vector<sw::WidgetModel> &seen)
+{
+    const sw::EngineView none;
+    // no session: nothing drawn
+    {
+        sw::WidgetModel m = sw::model(none, WidgetInput{});
+        check(!m.visible);
+        seen.push_back(m);
+    }
+    // the engine off: practice draws nothing; a room, no data, no player car say so
+    {
+        WidgetInput in;
+        in.mode = WidgetMode::off;
+        in.off_reason = "practice";
+        check(!sw::model(none, in).visible);
+        const std::pair<const char *, const char *> reasons[] = {
+            {"multiplayer", "ONLINE SESSION"}, {"no_data", "DATA NOT LOADED"}, {"no_player", "NO PLAYER CAR"}};
+        for (const auto &[reason, text] : reasons) {
+            in.off_reason = reason;
+            sw::WidgetModel m = sw::model(none, in);
+            check(m.visible);
+            check(leds(m) == "..........");
+            check(m.title == "SWITCHBOARD OFF" && m.title_ink == Ink::amber);
+            check(m.message == text);
+            check(m.right.empty() && m.rival.empty() && !m.reduced);
+            seen.push_back(m);
+        }
+    }
+    // running, no fault: all green
+    {
+        sw::WidgetModel m = sw::model(none, on());
+        check(m.visible && !m.blink);
+        check(leds(m) == "GGGGGGGGGG");
+        check(m.title == "SYSTEMS OK" && m.title_ink == Ink::green);
+        check(m.right.empty() && m.message.empty() && m.rival.empty());
+        seen.push_back(m);
+    }
+    // a fault: amber filling from the left as it gets worse, red (blinking) at the last stage
+    {
+        sw::WidgetModel m = sw::model(fault(1, 4, 2), on());
+        check(leds(m) == "AAA.......");
+        check(!m.blink);
+        check(m.title == "ENGINE TEMP" && m.title_ink == Ink::amber);
+        check(m.right == "2 LAPS" && m.right_ink == Ink::amber);
+        check(m.message == "WATER TEMP IS CLIMBING, 125 DEGREES AND RISING.");
+        seen.push_back(m);
+        check(leds(sw::model(fault(2, 4, 2), on())) == "AAAAA.....");
+        check(leds(sw::model(fault(3, 4, 1), on())) == "AAAAAAAA..");
+        check(sw::model(fault(3, 4, 1), on()).right == "1 LAP");
+        check(leds(sw::model(fault(1, 2, 3), on())) == "AAAAA.....");
+        check(leds(sw::model(fault(1, 3, 3), on())) == "AAAA......");
+        sw::WidgetModel last = sw::model(fault(4, 4, 0), on());
+        check(leds(last) == "RRRRRRRRRR" && last.blink);
+        check(last.right.empty());
+        check(last.title == "ENGINE TEMP");
+        sw::EngineView nf = fault(4, 4, 0);
+        nf.no_fix = true; // past saving (P2)
+        check(sw::model(nf, on()).right == "NO FIX" && sw::model(nf, on()).right_ink == Ink::amber);
+        seen.push_back(last);
+        // qualifying counts sectors
+        check(sw::model(fault(1, 4, 3, true), on()).right == "3 SECTORS");
+        check(sw::model(fault(2, 4, 1, true), on()).right == "1 SECTOR");
+        seen.push_back(sw::model(fault(1, 4, 3, true), on()));
+    }
+    // fixed: green again, the name stays until the row is back to normal; SAFE once the engineer says so
+    {
+        sw::EngineView v;
+        v.name = "ENGINE TEMP";
+        v.message = "Good, temps are coming down. Keep COOLING on MAX.";
+        sw::WidgetModel m = sw::model(v, on());
+        check(leds(m) == "GGGGGGGGGG" && !m.blink);
+        check(m.title == "ENGINE TEMP" && m.title_ink == Ink::green);
+        check(m.right == "FIXED" && m.right_ink == Ink::green);
+        check(m.message == "GOOD, TEMPS ARE COMING DOWN. KEEP COOLING ON MAX.");
+        seen.push_back(m);
+        v.safe = true;
+        v.message = "Temps are stable. You can go back to COOLING NORMAL.";
+        m = sw::model(v, on());
+        check(m.right == "SAFE" && m.right_ink == Ink::green);
+        check(m.message == "TEMPS ARE STABLE. YOU CAN GO BACK TO COOLING NORMAL.");
+        seen.push_back(m);
+    }
+    // a rival's notice: the line and the two right LEDs blue, for 6 s of session time
+    {
+        WidgetInput in = on(10.0);
+        in.notice = "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 s/lap";
+        in.notice_at = 10.0;
+        sw::WidgetModel m = sw::model(none, in);
+        check(m.rival == "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP");
+        check(leds(m) == "GGGGGGGGBB");
+        seen.push_back(m);
+        in.now = 15.9;
+        check(sw::model(none, in).rival == m.rival);
+        in.now = 16.0;
+        check(sw::model(none, in).rival.empty() && leds(sw::model(none, in)) == "GGGGGGGGGG");
+        in.now = 9.0; // a notice from the future (a flashback): not shown
+        check(sw::model(none, in).rival.empty());
+        // over a fault: the fault keeps its LEDs, the two on the right go blue
+        in.now = 11.0;
+        in.notice = "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K";
+        m = sw::model(fault(1, 4, 2), in);
+        check(m.rival == "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K");
+        check(leds(m) == "AAA.....BB");
+        seen.push_back(m);
+        // the design's own minus sign (U+2212)
+        in.notice = "ISSUE \xC2\xB7 VER \xC2\xB7 \xE2\x88\x92" "0.8 s/lap";
+        check(sw::model(none, in).rival == "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP");
+        // no notice in an off widget
+        in.mode = WidgetMode::off;
+        in.off_reason = "multiplayer";
+        check(sw::model(none, in).rival.empty() && leds(sw::model(none, in)) == "..........");
+    }
+    // reduced mode
+    {
+        WidgetInput in = on();
+        in.reduced = true;
+        sw::WidgetModel m = sw::model(none, in);
+        check(m.reduced && m.visible && leds(m) == "GGGGGGGGGG");
+        seen.push_back(m);
+        m = sw::model(fault(2, 4, 1), in);
+        check(m.reduced && m.title == "ENGINE TEMP");
+        seen.push_back(m);
+    }
+    // the editor's preview: every LED colour
+    {
+        sw::WidgetModel p = sw::preview_model();
+        check(p.visible);
+        const std::string l = leds(p);
+        check(l.find('G') != std::string::npos && l.find('A') != std::string::npos &&
+              l.find('R') != std::string::npos && l.find('B') != std::string::npos);
+        check(!p.title.empty() && !p.right.empty() && !p.message.empty() && !p.rival.empty());
+        seen.push_back(p);
+    }
+}
+
+void layout_tests()
+{
+    using sw::LcdLine;
+    const int C = sw::kCols;
+    // idle: the title alone
+    {
+        auto l = sw::layout(sw::model(sw::EngineView{}, on()), C, 0);
+        check(l[0] == (LcdLine{"SYSTEMS OK", Ink::green, "", Ink::amber}));
+        check(l[1].left.empty() && l[2].left.empty());
+    }
+    // a fault: title and countdown on line 1, the message wrapped over lines 2 and 3
+    {
+        auto l = sw::layout(sw::model(fault(1, 4, 2), on()), C, 0);
+        check(l[0].left == "ENGINE TEMP" && l[0].right == "2 LAPS");
+        check(l[0].left_ink == Ink::amber && l[0].right_ink == Ink::amber);
+        check(l[1].left == "WATER TEMP IS CLIMBING, 125" && l[1].left_ink == Ink::green);
+        check(l[2].left == "DEGREES AND RISING." && l[2].left_ink == Ink::green);
+        check(sw::columns(l[1].left) <= C && sw::columns(l[2].left) <= C);
+    }
+    // a title too long for its countdown is cut, the countdown never
+    {
+        sw::EngineView v = fault(1, 4, 10, true);
+        v.name = "FRONT WING FLAP!"; // 16
+        auto l = sw::layout(sw::model(v, on()), 20, 0);
+        check(l[0].right == "10 SECTORS");
+        check(l[0].left == "FRONT WIN" && sw::columns(l[0].left) + 1 + sw::columns(l[0].right) <= 20);
+    }
+    // a message longer than its lines shows page by page, kPageSeconds each
+    {
+        sw::EngineView v = fault(1, 4, 2);
+        v.message = "Critical engine temps, we are losing the engine, box this lap, box box, confirm the cooling.";
+        const sw::WidgetModel m = sw::model(v, on());
+        const std::vector<std::string> w = sw::wrap(m.message, C);
+        check(w.size() == 4);
+        auto p0 = sw::layout(m, C, 0.5), p1 = sw::layout(m, C, sw::kPageSeconds + 0.5),
+             p2 = sw::layout(m, C, 2 * sw::kPageSeconds + 0.5);
+        check(w.size() == 4 && p0[1].left == w[0] && p0[2].left == w[1]);
+        check(w.size() == 4 && p1[1].left == w[2] && p1[2].left == w[3]);
+        check(p2[1].left == p0[1].left);
+        // with a rival's notice the message keeps line 2 only and the notice takes line 3
+        WidgetInput in = on(1);
+        in.notice = "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K";
+        in.notice_at = 0;
+        const sw::WidgetModel r = sw::model(v, in);
+        auto q0 = sw::layout(r, C, 0.5), q1 = sw::layout(r, C, sw::kPageSeconds + 0.5);
+        check(q0[2] == (LcdLine{"RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K", Ink::amber, "", Ink::amber}));
+        check(w.size() == 4 && q0[1].left == w[0] && q1[1].left == w[1]);
+    }
+    // reduced mode: line 3 says so whatever else is on
+    {
+        WidgetInput in = on(1);
+        in.reduced = true;
+        for (const sw::EngineView &v : {sw::EngineView{}, fault(1, 4, 2), fault(4, 4, 0)}) {
+            auto l = sw::layout(sw::model(v, in), C, 0);
+            check(l[2] == (LcdLine{"REDUCED MODE", Ink::amber, "", Ink::amber}));
+        }
+        // a rival's notice in reduced mode: line 2 when the message leaves it free
+        in.notice = "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP";
+        in.notice_at = 0;
+        auto l = sw::layout(sw::model(sw::EngineView{}, in), C, 0);
+        check(l[1].left == "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP" && l[1].left_ink == Ink::amber);
+        check(l[2].left == "REDUCED MODE");
+        l = sw::layout(sw::model(fault(1, 4, 2), in), C, 0);
+        check(l[1].left == "WATER TEMP IS CLIMBING, 125" && l[2].left == "REDUCED MODE");
+    }
+    // off: the reason on line 2
+    {
+        WidgetInput in;
+        in.mode = WidgetMode::off;
+        in.off_reason = "multiplayer";
+        auto l = sw::layout(sw::model(sw::EngineView{}, in), C, 0);
+        check(l[0].left == "SWITCHBOARD OFF" && l[1].left == "ONLINE SESSION" && l[2].left.empty());
+    }
+}
+
+void text_tests(const std::vector<sw::WidgetModel> &seen)
+{
+    // UTF-8, columns, cut, wrap
+    check(sw::columns("A\xC2\xB7" "B") == 3);
+    check(sw::cut("A\xC2\xB7" "BC", 2) == "A\xC2\xB7");
+    check(sw::codepoints("\xE2\x88\x92") == std::vector<uint32_t>{0x2212});
+    check(sw::codepoints("\xFF") == std::vector<uint32_t>{0xFFFD});
+    check(sw::wrap("", 10).empty());
+    check(sw::wrap("ONE TWO THREE", 7) == (std::vector<std::string>{"ONE TWO", "THREE"}));
+    check(sw::wrap("ABCDEFGHIJ KL", 4) == (std::vector<std::string>{"ABCD", "EFGH", "IJ", "KL"}));
+    check(sw::wrap("  A   B  ", 10) == std::vector<std::string>{"A B"});
+    // lcd_text
+    check(sw::lcd_text("Box, box: -> 3 laps") == "BOX, BOX: -> 3 LAPS");
+    check(sw::lcd_text("R\xC3\xA4ikk\xC3\xB6nen") == "RAIKKONEN");
+    check(sw::lcd_text("P\xC3\xA9rez \xE2\x80\x93 50%") == "PEREZ - 50%");
+    check(sw::lcd_text("a\tb\nc") == "A B C");
+    check(sw::lcd_text("\xF0\x9F\x98\x80") == "?");
+    check(sw::lcd_text("\xE2\x86\x92") == ">");
+
+    // the glyph table: a glyph for every character lcd_text can give back
+    for (uint32_t cp : sw::glyph_set()) {
+        const uint8_t *g = sw::glyph(cp);
+        check(g != nullptr);
+        bool lit = cp == ' ';
+        for (int r = 0; g && r < 7; ++r) {
+            check(g[r] < 32);
+            lit = lit || g[r] != 0;
+        }
+        check(lit); // only the space is blank
+    }
+    check(sw::glyph(' ') && sw::glyph('A') && sw::glyph('Z') && sw::glyph('0') && sw::glyph('9') && sw::glyph(0xB7));
+    for (char c : std::string_view("-./:,>?'!+%()<=")) check(sw::glyph(uint8_t(c)) != nullptr);
+    check(sw::glyph('a') == nullptr && sw::glyph(0x2212) == nullptr);
+    // every single byte, and a few multi-byte characters
+    for (int b = 0; b < 256; ++b) {
+        const char s[2] = {char(b), 0};
+        check(all_glyphs(sw::lcd_text(std::string_view(s, 1))));
+    }
+    for (const char *s : {"\xC2\xB7", "\xE2\x88\x92", "\xE2\x80\x94", "\xE2\x80\xA2", "\xC3\xB1", "\xC3\x9C",
+                          "\xE2\x82\xAC", "\xF0\x9F\x8F\x81", "\xE2\x80\xA6"})
+        check(all_glyphs(sw::lcd_text(s)));
+    // every model state above and its layout
+    for (const sw::WidgetModel &m : seen) check(model_glyphs(m));
+    // the data's texts reach the LCD whole: lcd_text only puts them in upper case
+    const sw::Data real = real_data();
+    int texts = 0;
+    for (const sw::Fault &f : real.faults) {
+        std::vector<std::string> all{f.name, f.fixed_msg, f.safe_msg, f.hint[0], f.hint[1], f.hint[2]};
+        for (const sw::Stage &s : f.stages) all.push_back(s.message);
+        for (const std::string &t : all) {
+            texts++;
+            if (sw::lcd_text(t) != upper(t))
+                std::printf("FALLO: %s: \"%s\" does not reach the LCD whole\n", f.id.c_str(), t.c_str()), failures++;
+            // and a fault name fits line 1 beside the longest countdown
+            if (&t == &all[0] && sw::columns(t) + 1 + sw::columns("10 SECTORS") > sw::kCols)
+                std::printf("FALLO: %s: name too long for line 1\n", f.id.c_str()), failures++;
+        }
+    }
+    check(texts > 50);
+}
+} // namespace wt
+
+void widget_tests()
+{
+    std::vector<sw::WidgetModel> seen;
+    wt::model_tests(seen);
+    wt::layout_tests();
+    wt::text_tests(seen);
+}
+
+int main()
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // a crash still shows the failures before it
+    check(sb::year_from_id("swofty.swofty-seasons-2014/mercedes") == 2014);
+    check(sb::year_from_id("swofty.swofty-seasons-2009-real/v8_ferrari") == 2009);
+    check(sb::year_from_id("msyeett.classic-seasons-2015/sw15_ferrari") == 2015);
+    check(sb::year_from_id("bydanix.f1-2010-season/redbull") == 2010);
+    check(sb::year_from_id("swofty.classic-seasons-2009/ferrari") == 2009);
+    check(sb::year_from_id("msyeett.classic-seasons-2012/sw12_mclaren") == 2012);
+    check(sb::year_from_id("game/mercedes") == 0 && sb::year_from_id("") == 0);
+    check(sb::detect_era({"swofty.swofty-seasons-2009/mclaren", 0, 0, 0}).era == sb::Era::kers_2009);
+    check(!sb::detect_era({"swofty.swofty-seasons-2009/mclaren", 0, 0, 0}).has_kers_or_ers);
+    check(sb::detect_era({"swofty.swofty-seasons-2009/ferrari", 60000, 0, 400000}).has_kers_or_ers);
+    check(sb::detect_era({"", 126300, 0.95f, 4e6}).era == sb::Era::hybrid_2025);
+    check(sb::detect_era({"", 350000, 0, 1.3e7}).era == sb::Era::active_2026);
+    check(sb::detect_era({"", 0, 0, 0}).era == sb::Era::v8_2008 && sb::detect_era({"", 0, 0, 0}).year == 0);
+    check(sb::detect_era({"", -1, -1, -1}).era == sb::Era::unknown);
+    check(std::string(sb::detect_era({"swofty.swofty-seasons-2022/redbull", 120000, 0.95f, 4e6}).source) == "id");
+
+    check(sb::detect_era({"foo.classic-2006/x", 0, 0, 0}).era == sb::Era::v8_2008);
+    check(std::string(sb::detect_era({"foo.classic-2006/x", 0, 0, 0}).source) == "ers");
+    check(sb::detect_era({"foo.classic-2006/x", 0, 0, 0}).year == 0);
+    check(sb::detect_era({"foo.classic-2006/x", 126300, 0.95f, 4e6}).era == sb::Era::hybrid_2025);
+    check(sb::year_from_id("swofty.swofty-seasons-2014/car_1234") == 2014);
+    check(sb::year_from_id("game/car_1234") == 0);
+    check(sb::year_from_id("sw14_mercedes") == 2014);
+    check(sb::year_from_id("foo.bar-20145/x") == 0);
+    // 18 Dec, first in-game run: KERS with no MGU-H (60 kW, 400 kJ) is the 2009-2013 KERS, not "unknown"
+    check(sb::detect_era({"", 60000, 0, 400000}).era == sb::Era::kers_drs_2011);
+    check(std::string(sb::detect_era({"", 60000, 0, 400000}).source) == "ers");
+    // the session's content id gives the season when the car's vehicle id does not
+    {
+        sb::CarFacts f{"", -1, -1, -1, "swofty.swofty-seasons-2009/sw_2009"};
+        check(sb::detect_era(f).era == sb::Era::kers_2009 && sb::detect_era(f).year == 2009);
+        check(std::string(sb::detect_era(f).source) == "content");
+        sb::CarFacts g{"swofty.swofty-seasons-2014/mercedes", 120000, 0.95f, 4e6, "swofty.swofty-seasons-2009/sw_2009"};
+        check(sb::detect_era(g).era == sb::Era::hybrid_2014 && std::string(sb::detect_era(g).source) == "id");
+        sb::CarFacts h{"", 126300, 0.95f, 4e6, "game/f1_2025"};
+        check(sb::detect_era(h).era == sb::Era::hybrid_2025 && std::string(sb::detect_era(h).source) == "ers");
+    }
+    // a grid where some cars have KERS and others none is 2009 (2010: nobody, 2011-2013: everybody)
+    {
+        sb::CarFacts kers{"", 60000, 0, 400000}, none{"", -1, -1, -1}, zero{"", 0, 0, 0}, hyb{"", 126300, 0.95f, 4e6};
+        check(sb::grid_era({kers, none, kers}) == sb::Era::kers_2009);
+        check(sb::grid_era({kers, zero}) == sb::Era::kers_2009);
+        check(sb::grid_era({kers, kers}) == sb::Era::unknown);
+        check(sb::grid_era({none, none}) == sb::Era::unknown);
+        check(sb::grid_era({hyb, none}) == sb::Era::unknown);
+        check(sb::grid_era({}) == sb::Era::unknown);
+    }
+
+    // era names both ways
+    for (sb::Era e : {sb::Era::v8_2008, sb::Era::kers_2009, sb::Era::v8_2010, sb::Era::kers_drs_2011,
+                      sb::Era::hybrid_2014, sb::Era::ground_2022, sb::Era::hybrid_2025, sb::Era::active_2026})
+        check(sb::era_from_name(sb::era_name(e)) == e);
+    check(sb::era_from_name("unknown") == sb::Era::unknown && sb::era_from_name("hybrid_2099") == sb::Era::unknown);
+    check(sb::era_from_name("") == sb::Era::unknown && sb::era_from_name("HYBRID_2014") == sb::Era::unknown);
+
+    data_tests();
+    engine_tests();
+    rival_tests();
+    widget_tests();
+
+    std::printf("engine_test: %d fallos\n", failures);
+    return failures ? 1 : 0;
+}

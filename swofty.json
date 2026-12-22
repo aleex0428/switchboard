@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "id": "alexs.switchboard",
+  "name": "SWITCHBOARD",
+  "version": "0.1.0",
+  "author": "Alex Sánchez",
+  "description": "Technical faults for every era of F1: your car and the rivals' cars develop period-correct problems (brakes, ERS, ECU, cooling, aero devices) and you fix them from a dedicated MFD page, with an engineer on the radio and a steering-wheel screen widget.",
+  "license": "MIT",
+  "repository": "https://github.com/aleex0428/switchboard",
+  "icon": "icon.png",
+  "kind": [
+    "native"
+  ],
+  "category": "gameplay",
+  "compat": {
+    "game": "f1_25",
+    "launcher": ">=1.10.86",
+    "platforms": [
+      "steam"
+    ]
+  },
+  "requires": [
+    {
+      "id": "swofty.core",
+      "version": ">=0.2.13"
+    }
+  ],
+  "experimental_features": [
+    "overlay",
+    "telemetry"
+  ],
+  "options": [
+    {
+      "id": "hints",
+      "type": "choice",
+      "label": "Engineer hints",
+      "description": "How much the engineer tells you when a system fails: the fault and the fix, a clue, or nothing (you read the car).",
+      "values": [
+        {
+          "value": "engineer",
+          "label": "Engineer"
+        },
+        {
+          "value": "hint",
+          "label": "Hint"
+        },
+        {
+          "value": "blind",
+          "label": "Blind"
+        }
+      ],
+      "default": "hint",
+      "binds": "native"
+    },
+    {
+      "id": "frequency",
+      "type": "choice",
+      "label": "Fault frequency",
+      "description": "How often faults appear in a session.",
+      "values": [
+        {
+          "value": "few",
+          "label": "Few"
+        },
+        {
+          "value": "normal",
+          "label": "Normal"
+        },
+        {
+          "value": "many",
+          "label": "Many"
+        }
+      ],
+      "default": "normal",
+      "binds": "native"
+    },
+    {
+      "id": "rival_failures",
+      "type": "toggle",
+      "label": "Rival failures",
+      "description": "AI cars suffer faults too.",
+      "default": true,
+      "binds": "native"
+    },
+    {
+      "id": "retirements",
+      "type": "toggle",
+      "label": "Retirements",
+      "description": "An unfixed fault can end in a disqualification (the game shows it as Disqualification). Off: the last step is a big loss of pace, except that ignoring the fuel-flow sensor (2014-2025) still disqualifies you, as the real rule did.",
+      "default": false,
+      "binds": "native"
+    }
+  ],
+  "hud": {
+    "mfd_rows": [
+      {
+        "id": "sw_status",
+        "page": "addon",
+        "label": "STATUS",
+        "values": [
+          "OK"
+        ],
+        "read_only": true
+      },
+      {
+        "id": "sw_strat",
+        "page": "addon",
+        "label": "STRAT",
+        "values": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      },
+      {
+        "id": "sw_brake",
+        "page": "addon",
+        "label": "BRAKE SYSTEM",
+        "values": [
+          "v0",
+          "v1",
+          "v2",
+          "v3"
+        ]
+      },
+      {
+        "id": "sw_energy",
+        "page": "addon",
+        "label": "ENERGY",
+        "values": [
+          "v0",
+          "v1",
+          "v2",
+          "v3"
+        ]
+      },
+      {
+        "id": "sw_ecu",
+        "page": "addon",
+        "label": "ECU",
+        "values": [
+          "v0",
+          "v1",
+          "v2",
+          "v3"
+        ]
+      },
+      {
+        "id": "sw_cooling",
+        "page": "addon",
+        "label": "COOLING",
+        "values": [
+          "v0",
+          "v1",
+          "v2",
+          "v3"
+        ]
+      },
+      {
+        "id": "sw_aero",
+        "page": "addon",
+        "label": "AERO DEVICE",
+        "values": [
+          "v0",
+          "v1",
+          "v2",
+          "v3"
+        ]
+      },
+      {
+        "id": "sw_ask",
+        "page": "addon",
+        "label": "ASK ENGINEER",
+        "values": [
+          "SEND"
+        ]
+      }
+    ],
+    "mfd_page": {
+      "title": "SWITCHBOARD"
+    }
+  },
+  "operations": {
+    "hud": [
+      "hud/slots.json"
+    ],
+    "native": [
+      {
+        "dll": "native/switchboard.dll",
+        "files": [
+          "data/"
+        ]
+      }
+    ]
+  }
+}

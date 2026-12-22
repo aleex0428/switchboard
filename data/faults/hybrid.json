@@ -1,0 +1,249 @@
+{
+  "_comment": "V6 hybrid faults (2014-2021, and the hybrid cars of 2022-2025); BBW also in 2026 (no MGU-H); the MGU-K ones set the 120 kW deploy in kW, so 2026 (~350 kW) has its own copies in active.json that scale it.",
+  "faults": [
+    {
+      "id": "bbw",
+      "name": "BBW FAULT",
+      "row": "brake",
+      "eras": ["hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["bbw"],
+      "weight": 1.0,
+      "rival_pace": 0.8,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "brakes.bias", "op": "x", "value": 0.94},
+            {"field": "brakes.pressure", "op": "x", "value": 0.92}
+          ],
+          "message": "Rear brakes locking, the brake-by-wire is erratic."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.bias", "op": "x", "value": 0.92},
+            {"field": "brakes.pressure", "op": "x", "value": 0.86}
+          ],
+          "message": "BBW fault getting worse, the rear is unstable on entry."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.bias", "op": "x", "value": 0.9},
+            {"field": "brakes.pressure", "op": "x", "value": 0.8}
+          ],
+          "message": "Brake-by-wire failing, big rear locking."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.bias", "op": "x", "value": 0.88},
+            {"field": "brakes.pressure", "op": "x", "value": 0.75}
+          ],
+          "message": "BBW has failed, braking is critical.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "brakes.pressure", "op": "x", "value": 0.95}],
+      "safe_after": 3,
+      "hints": ["BRAKE SYSTEM -> DEFAULT", "Rear brakes locking on entry, check the brake system.", "BRAKE SYSTEM"],
+      "fixed_msg": "Default BBW map is in, the rear is stable.",
+      "safe_msg": "BBW is reset. You can go back to BRAKE NORMAL."
+    },
+    {
+      "id": "mguk_temp",
+      "name": "MGU-K TEMP",
+      "row": "energy",
+      "eras": ["hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["ers"],
+      "weight": 0.9,
+      "rival_pace": 0.7,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 100000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 2}
+          ],
+          "message": "MGU-K temperature is high, deployment is derated."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 80000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 3}
+          ],
+          "message": "MGU-K still hot, we are losing deployment."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 50000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 4}
+          ],
+          "message": "MGU-K is overheating badly."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 0},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 5},
+            {"field": "engine.power_scale", "op": "x", "value": 0.96}
+          ],
+          "message": "MGU-K at critical temperature, the system is shutting down.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
+      "safe_after": 3,
+      "hints": ["ENERGY -> HARVEST ONLY", "MGU-K temps high, stop deploying for a few laps.", "ENERGY"],
+      "fixed_msg": "Harvest only, the MGU-K is cooling down.",
+      "safe_msg": "MGU-K temps are fine. You can go back to ENERGY NORMAL."
+    },
+    {
+      "id": "mguk_fail",
+      "name": "MGU-K FAILURE",
+      "row": "energy",
+      "eras": ["hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["ers"],
+      "weight": 0.6,
+      "rival_pace": 1.2,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 90000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.8}
+          ],
+          "message": "MGU-K electrical fault, the phase current is unstable."
+        },
+        {
+          "after": 1,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 60000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.6}
+          ],
+          "message": "MGU-K fault growing, isolation warning."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 30000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.4},
+            {"field": "engine.power_scale", "op": "x", "value": 0.97}
+          ],
+          "message": "MGU-K isolation fault, risk of a shutdown."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 0},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0},
+            {"field": "engine.power_scale", "op": "x", "value": 0.93}
+          ],
+          "message": "MGU-K has failed, the car is in safe mode.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "fix_cost": [{"field": "ers.harvest_scale", "op": "x", "value": 0}],
+      "safe_after": 2,
+      "sequel": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
+      "hints": ["ENERGY -> OFF", "MGU-K isolation warning, switch the energy system off.", "ENERGY"],
+      "fixed_msg": "MGU-K is off. No deploy until the end.",
+      "safe_msg": "System isolated. You can go back to ENERGY NORMAL, still no deploy."
+    },
+    {
+      "id": "mguh",
+      "name": "MGU-H FAULT",
+      "row": "strat",
+      "eras": ["hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["mguh"],
+      "weight": 0.7,
+      "rival_pace": 1.0,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.98},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.85}
+          ],
+          "message": "MGU-H fault, turbo lag on corner exit."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.96},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.7}
+          ],
+          "message": "MGU-H not harvesting, the battery is draining."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.93},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.55}
+          ],
+          "message": "MGU-H failing, big turbo lag."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.4}
+          ],
+          "message": "MGU-H has failed, we are on the turbo only.",
+          "retire": true
+        }
+      ],
+      "fix_value": 5,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+      "safe_after": 4,
+      "pit_reset": true,
+      "hints": ["STRAT -> 2, or BOX for a reset", "Turbo lag on exit: the MGU-H. Go to a low STRAT or box.", "STRAT"],
+      "fixed_msg": "STRAT 2 is protecting the MGU-H.",
+      "safe_msg": "MGU-H is stable. You can go back to the default STRAT."
+    },
+    {
+      "id": "fuel_flow",
+      "name": "FUEL FLOW",
+      "row": "ecu",
+      "eras": ["hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["flow_sensor"],
+      "weight": 0.4,
+      "rival_pace": 0.3,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+          "message": "The FIA sees fuel flow above 100 kg/h on our sensor."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "FIA warning: switch to the fuel flow model."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
+          "message": "Second FIA warning on fuel flow. Act now."
+        },
+        {
+          "after": 1,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
+          "message": "We ignored the FIA on fuel flow. Disqualification.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+      "safe_after": 3,
+      "dsq_if_ignored": true,
+      "hints": ["ECU -> BACKUP SENSOR", "The FIA flags our fuel flow sensor. Use the backup on the ECU.", "ECU"],
+      "fixed_msg": "Backup fuel flow model in, the FIA is happy.",
+      "safe_msg": "Sensor reads right again. You can go back to ECU NORMAL."
+    }
+  ]
+}

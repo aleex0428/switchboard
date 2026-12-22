@@ -1,0 +1,128 @@
+{
+  "_comment": "V8 era faults (2008-2010): refuelling (2008-2009, only when the session's rules refuel), the adjustable front flap (2009-2010), the F-duct (2010). No aero field moves the car, so the aero devices use the plan's proxies: stuck at full angle = engine.power_scale 0.96-0.98; a stalling F-duct = brakes.pressure 0.85-0.9 and the bias to the rear.",
+  "faults": [
+    {
+      "id": "refuel_valve",
+      "name": "REFUEL VALVE",
+      "row": "ecu",
+      "eras": ["v8_2008", "kers_2009"],
+      "needs": ["fuel", "refuel"],
+      "weight": 0.6,
+      "rival_pace": 0.6,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "Refuel valve is not sealing, fuel pressure fluctuating."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.96},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -400}
+          ],
+          "message": "Valve still open, the engine is starving in corners."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.93},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -800}
+          ],
+          "message": "We are losing fuel through the valve."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1200}
+          ],
+          "message": "Fuel system critical, the refuel valve has failed.",
+          "retire": true
+        }
+      ],
+      "fix_value": 3,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+      "safe_after": 2,
+      "pit_reset": true,
+      "hints": ["ECU -> RESET, or BOX to have it fixed", "Fuel pressure fluctuating: the refuel valve. Reset it or box.", "ECU"],
+      "fixed_msg": "Valve reset, it is sealing now.",
+      "safe_msg": "Fuel system is fine. You can go back to ECU NORMAL."
+    },
+    {
+      "id": "front_flap",
+      "name": "FRONT FLAP",
+      "row": "aero",
+      "eras": ["kers_2009", "v8_2010"],
+      "needs": ["front_flap"],
+      "weight": 0.7,
+      "rival_pace": 0.4,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "The front flap is stuck at full angle, lots of drag."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
+          "message": "Front flap still stuck, we are slow on the straights."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.96}],
+          "message": "The flap actuator has failed, the front wing is overloaded.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.995}],
+      "safe_after": 2,
+      "hints": ["AERO DEVICE -> FLAP RESET", "The front flap is stuck at full angle, we lose top speed. Reset it.", "AERO DEVICE"],
+      "fixed_msg": "Flap reset, it is back to the race angle.",
+      "safe_msg": "The flap moves freely. You can go back to the normal flap setting."
+    },
+    {
+      "id": "fduct",
+      "name": "F-DUCT",
+      "row": "aero",
+      "eras": ["v8_2010"],
+      "needs": ["fduct"],
+      "weight": 0.8,
+      "rival_pace": 0.6,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.9},
+            {"field": "brakes.bias", "op": "x", "value": 0.97}
+          ],
+          "message": "The F-duct is leaking, the rear wing stalls under braking."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.87},
+            {"field": "brakes.bias", "op": "x", "value": 0.95}
+          ],
+          "message": "The rear wing keeps stalling, the car is loose into the corners."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.85},
+            {"field": "brakes.bias", "op": "x", "value": 0.93}
+          ],
+          "message": "The duct is wide open, no rear downforce on braking.",
+          "retire": true
+        }
+      ],
+      "fix_value": 3,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+      "safe_after": 3,
+      "hints": ["AERO DEVICE -> F-DUCT OFF", "The rear wing stalls under braking, the F-duct is leaking. Close it.", "AERO DEVICE"],
+      "fixed_msg": "F-duct closed. Slower on the straights, stable on the brakes.",
+      "safe_msg": "The duct seals again. You can go back to AERO NORMAL."
+    }
+  ]
+}

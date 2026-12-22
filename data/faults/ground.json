@@ -1,0 +1,57 @@
+{
+  "_comment": "Ground-effect era faults (2022-2025). Porpoising sets the rear ride height (op s, absolute): the observed base of the 2022 and 2025 cars is -0.006, so -0.003 .. 0.006 raises the rear 3-12 mm, never more.",
+  "faults": [
+    {
+      "id": "porpoising",
+      "name": "PORPOISING",
+      "row": "strat",
+      "eras": ["ground_2022", "hybrid_2025"],
+      "needs": [],
+      "weight": 0.9,
+      "rival_pace": 0.6,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "suspension.rear.ride_height_offset", "op": "s", "value": -0.003},
+            {"field": "engine.power_scale", "op": "x", "value": 0.99}
+          ],
+          "message": "The car is bouncing on the straights."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "suspension.rear.ride_height_offset", "op": "s", "value": 0.0},
+            {"field": "engine.power_scale", "op": "x", "value": 0.97}
+          ],
+          "message": "Porpoising getting worse, the floor is stalling."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "suspension.rear.ride_height_offset", "op": "s", "value": 0.003},
+            {"field": "engine.power_scale", "op": "x", "value": 0.95},
+            {"field": "brakes.pressure", "op": "x", "value": 0.9}
+          ],
+          "message": "Heavy porpoising, it is hurting the braking."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "suspension.rear.ride_height_offset", "op": "s", "value": 0.006},
+            {"field": "engine.power_scale", "op": "x", "value": 0.92},
+            {"field": "brakes.pressure", "op": "x", "value": 0.85}
+          ],
+          "message": "The floor is damaged from the bouncing.",
+          "retire": true
+        }
+      ],
+      "fix_value": 6,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+      "safe_after": 3,
+      "hints": ["STRAT -> 3", "Bouncing on the straights, lower the top speed with STRAT.", "STRAT"],
+      "fixed_msg": "STRAT 3 has calmed the bouncing.",
+      "safe_msg": "The floor is fine. You can go back to the default STRAT."
+    }
+  ]
+}

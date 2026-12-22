@@ -1,0 +1,129 @@
+{
+  "_comment": "Systems, reliability (fault odds multiplier) and the MFD texts of each era. Index 0 of every row is its NORMAL value; each row has exactly as many texts as the manifest gives it, N/A where the row means nothing in that era.",
+  "eras": [
+    {
+      "era": "v8_2008",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "refuel"],
+      "reliability": 1.2,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["MAP 5", "MAP 6", "MAP 7", "MAP 8", "MAP 1", "MAP 2", "MAP 3", "MAP 4"],
+        "brake": ["NORMAL", "BIAS FWD", "BIAS REAR", "COOL"],
+        "energy": ["N/A", "N/A", "N/A", "N/A"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["N/A", "N/A", "N/A", "N/A"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "_comment": "2009: KERS for the cars whose ERS shows it or that data/teams.json lists (the game layer takes it off the others), the adjustable front flap, refuelling (when the session's rules refuel).",
+      "era": "kers_2009",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "kers", "front_flap", "refuel"],
+      "reliability": 1.25,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["MAP 5", "MAP 6", "MAP 7", "MAP 8", "MAP 1", "MAP 2", "MAP 3", "MAP 4"],
+        "brake": ["NORMAL", "BIAS FWD", "BIAS REAR", "COOL"],
+        "energy": ["NORMAL", "CHARGE ONLY", "KERS OFF", "KERS RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["FLAP NORMAL", "FLAP DEFAULT", "FLAP RESET", "FLAP MANUAL"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "_comment": "2010: nobody runs KERS, no refuelling; the front flap for all, the F-duct for the teams data/teams.json lists.",
+      "era": "v8_2010",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "front_flap", "fduct"],
+      "reliability": 1.15,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["MAP 5", "MAP 6", "MAP 7", "MAP 8", "MAP 1", "MAP 2", "MAP 3", "MAP 4"],
+        "brake": ["NORMAL", "BIAS FWD", "BIAS REAR", "COOL"],
+        "energy": ["N/A", "N/A", "N/A", "N/A"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["NORMAL", "FLAP DEFAULT", "FLAP RESET", "F-DUCT OFF"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "_comment": "2011-2013: KERS and DRS for every team.",
+      "era": "kers_drs_2011",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "kers", "drs"],
+      "reliability": 1.1,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["MAP 5", "MAP 6", "MAP 7", "MAP 8", "MAP 1", "MAP 2", "MAP 3", "MAP 4"],
+        "brake": ["NORMAL", "BIAS FWD", "BIAS REAR", "COOL"],
+        "energy": ["NORMAL", "CHARGE ONLY", "KERS OFF", "KERS RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["DRS NORMAL", "DRS DISABLED", "DRS RESET", "DRS BACKUP"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "era": "hybrid_2014",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "ers", "mguh", "bbw", "drs", "flow_sensor"],
+      "reliability": 1.15,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["5", "6", "7", "8", "1", "2", "3", "4"],
+        "brake": ["NORMAL", "DEFAULT", "BACKUP", "COOL"],
+        "energy": ["NORMAL", "HARVEST ONLY", "OFF", "RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["DRS NORMAL", "DRS DISABLED", "DRS RESET", "DRS BACKUP"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "era": "ground_2022",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "ers", "mguh", "bbw", "drs", "flow_sensor"],
+      "reliability": 1.0,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["5", "6", "7", "8", "1", "2", "3", "4"],
+        "brake": ["NORMAL", "DEFAULT", "BACKUP", "COOL"],
+        "energy": ["NORMAL", "HARVEST ONLY", "OFF", "RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["DRS NORMAL", "DRS DISABLED", "DRS RESET", "DRS BACKUP"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "era": "hybrid_2025",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "ers", "mguh", "bbw", "drs", "flow_sensor"],
+      "reliability": 0.85,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["5", "6", "7", "8", "1", "2", "3", "4"],
+        "brake": ["NORMAL", "DEFAULT", "BACKUP", "COOL"],
+        "energy": ["NORMAL", "HARVEST ONLY", "OFF", "RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["DRS NORMAL", "DRS DISABLED", "DRS RESET", "DRS BACKUP"],
+        "ask": ["SEND"]
+      }
+    },
+    {
+      "_comment": "2026 (the F1 26 box): active aero (Z-mode for corners, X-mode for straights) instead of DRS, the big battery, no MGU-H.",
+      "era": "active_2026",
+      "systems": ["engine", "brakes", "hydraulics", "fuel", "sensors", "ers", "bbw", "active_aero"],
+      "reliability": 1.2,
+      "rows": {
+        "status": ["OK"],
+        "strat": ["5", "6", "7", "8", "1", "2", "3", "4"],
+        "brake": ["NORMAL", "DEFAULT", "BACKUP", "COOL"],
+        "energy": ["NORMAL", "HARVEST ONLY", "OFF", "RESET"],
+        "ecu": ["NORMAL", "DEFAULT", "BACKUP SENSOR", "RESET"],
+        "cooling": ["NORMAL", "MAX", "LIFT & COAST", "SHORT SHIFT"],
+        "aero": ["AERO NORMAL", "Z-MODE LOCKED", "AERO RESET", "AERO BACKUP"],
+        "ask": ["SEND"]
+      }
+    }
+  ]
+}

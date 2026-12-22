@@ -1,0 +1,176 @@
+// SWITCHBOARD's fault engine. Pure C++ (no Swofty SDK): it is given the session (cars, laps, a seed) and the player's
+// inputs, and answers with actions for the game layer to carry out. Same Data + SessionSpec + inputs = same actions.
+//
+// Time. Race and sprint move in laps, qualifying in sectors (a "tick"):
+//   race/sprint: tick = lap (1-based; lap 0 or less = not racing yet), the session has SessionSpec.laps ticks;
+//   qualifying:  tick = (lap - 1) * 3 + sector + 1 (sector 0-2), the session has laps * 3 ticks, where laps is the
+//                number of laps the engine plans the session over (the game layer's estimate; < 1 means 10).
+// progress() only acts when the tick goes up; a lower or equal tick is ignored (a flashback or a restart is the game
+// layer's job: finish() and a new Engine with another seed).
+//
+// The draw (at construction, per car, from its own stream of the seed so a car's draw does not depend on the others):
+// how many faults (Settings.frequency x the era's reliability x trust), which ones (weighted, no repeats, each on its
+// own row), and when each starts (uniform 10 %-80 % of the session, never on the last tick). A fault's stage lengths
+// ("after") are scaled to the session: after * ticks / 30, at least 1, so a 5-lap race runs a 4-stage fault one lap per
+// stage. A fault whose stages do not fit before the end starts at a later stage (fewer stages), or does not happen.
+// Faults of one car never overlap: the next one waits until the previous is fixed, and none comes after one reached
+// its last stage.
+//
+// Rivals (Settings.rivals, race and sprint only; qualifying never). After the player's draw (which they never change),
+// a stream of the session's own (not any car's) draws how many AI cars fail: Normal 0-3 (P 0.25/0.40/0.25/0.10), Few
+// half as likely and at most 1, Many 0-4 (0.10/0.30/0.30/0.20/0.10), x the mean reliability of the AI cars' eras (not
+// trust), a sprint at most 1; then which AI cars, each at most once (a CarSpec.human car, split screen's second
+// player, is never one). A picked car draws its fault (the player's rules:
+// era, needs, Ruling 6; only faults with rival_pace > 0) and its start from its own stream, timed in its own ticks.
+// A rival's fault is never fixed: from its start to the tick its last stage begins, the layer "<fault>/rival" holds
+// engine.power_scale x rival_scale(rival_pace); then the layer comes off and the car retires or recovers. It retires
+// (Ruling 9) in race or sprint with Settings.retirements, 40 % of the time: the car's own stream draws it right after
+// the fault pick, whatever the setting (so the setting never moves the start); dsq_if_ignored is the player's only. A rival only ever gets apply, remove,
+// retire and rival_notice (text: rival_issue_text at the start, rival_retired_text when it retires; Action.text);
+// never status, message, row or pit-hold actions, and the player's row()/ask()/pit_served() never touch it.
+//
+// Layers. An "apply" action adds one field to the layer named by its key (several applies may share a key); "remove"
+// takes the whole layer off. Keys: "<fault>/<stage>" (stage 1-based), "<fault>/cost" (the fix's price while the row
+// stays on the fix), "<fault>/sequel" (kept until finish), "<fault>/final" (the big pace loss of the last stage when
+// the car does not retire), "<fault>/rival" (an AI car's pace loss). finish() removes every layer still on and clears the pit hold.
+//
+// The player's rows. row(r, v) is the MFD row r now showing value v (index; 0 = NORMAL). Engine::row ignores STATUS
+// and ASK (ASK ENGINEER is ask()). On the row of the player's active fault:
+//   the fix value -> fixed (stage layer off, cost on, sequel on), safe_msg after safe_after laps (scaled like the
+//                    stages), then back to 0 takes the cost off; leaving the fix value before safe_msg re-opens the
+//                    fault at the stage it was in (no free fixes);
+//   0             -> nothing (going back to normal is never a mistake);
+//   another value -> one stage worse, every change (the game layer debounces the rows, Ruling 8, so only
+//                    settled values arrive here).
+// Any other row change with no fault on it changes nothing on the car and counts as an unrelated touch, at most once
+// per row and lap; a change back to 0 (NORMAL) is never a touch.
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "data.hpp"
+#include "era.hpp"
+
+namespace sw {
+
+enum class Kind { race, sprint, qualifying, other };
+enum class Hints { engineer, hint, blind }; // also the index into Fault::hint
+enum class Freq { few, normal, many };
+
+struct Settings {
+    Hints hints = Hints::hint;
+    Freq frequency = Freq::normal;
+    bool rivals = true;
+    bool retirements = false;
+    // The team's trust, 0-100 (career mode; -1: not career mode). >= 70: faults x0.8 and hints one level clearer;
+    // <= 30: faults x1.25 and hints one level poorer (never past Engineer or Blind; ASK ENGINEER still one on top).
+    int trust = -1;
+};
+
+struct CarSpec {
+    int car = -1;
+    bool player = false;
+    sb::Era era = sb::Era::unknown;
+    uint32_t systems = 0;
+    std::string code; // three-letter driver code
+    bool human = false; // a human drives it (split screen: a second player; never `player`): never a rival fault
+};
+
+struct SessionSpec {
+    Kind kind = Kind::other;
+    int laps = 0;
+    uint64_t seed = 0;
+    Settings settings;
+    std::vector<CarSpec> cars;
+};
+
+enum class Act { apply, remove, row_text, row_tone, status, message, retire, pit_hold, rival_notice };
+
+// Action::tone values (the game layer maps them to hud::mfd::Tone).
+enum Tone : int { tone_white = 0, tone_green = 1, tone_amber = 2, tone_red = 3 };
+
+struct Action {
+    Act act;
+    int car = -1;
+    std::string key;       // apply/remove: the layer
+    EffectSpec effect{};   // apply: the field
+    Row row = Row::status; // row_text/row_tone
+    std::string text;      // status (<= 16, the STATUS row), message (engineer line: widget + radio), row_text
+    int tone = 0;          // status/row_tone
+    float seconds = 0;     // pit_hold (0 = clear the hold)
+};
+
+// What the widget draws of the player's fault.
+struct EngineView {
+    bool fault = false;   // a fault is active (or at its last stage); false once fixed
+    std::string name;     // the fault's name while active, and after the fix until the row goes back to normal
+    int stage = 0;        // 1-based; 0 when there is none or it is fixed
+    int stages = 0;
+    int left = 0;         // ticks (laps, or sectors in qualifying) until the next stage; 0 at the last
+    bool sectors = false; // qualifying: "left" counts sectors
+    std::string message;  // the engineer's latest line about it
+    bool safe = false;    // fixed and the engineer said the row can go back to normal
+    bool no_fix = false;  // at its last stage without a retirement: past saving, the rows do nothing (P2)
+};
+
+// The engineer's line once a fault is past saving: with its last stage's line, on ASK, and on a change of its row.
+inline constexpr const char *kNoFix = "Too late to fix it, we have to live with it.";
+
+struct Debrief {
+    struct Item {
+        std::string fault; // the fault's name
+        int laps_to_fix;   // -1 if never fixed
+        int wrong;         // wrong changes on its row
+        bool asked;
+        bool retired;
+        int cost_laps_after_safe;
+        bool in_box = false; // fixed by the box reset (a pit_reset fault served in the pits), not by a row change
+    };
+    std::vector<Item> items; // the faults that started, in order
+    int score = 100;
+    int unrelated_touches = 0;
+};
+
+// The draw, for tools and tests: what was planned for a car.
+struct Planned {
+    int car;
+    std::string fault;      // id
+    int start;              // planned start tick
+    int first_stage;        // 0-based stage it starts at (> 0 when the session is too short for all of them)
+    std::vector<int> after; // scaled stage lengths, after[0] == 0
+    bool retires = false;   // a rival's fault that will retire the car at its last stage (Ruling 9)
+};
+
+// The rivals' notices and pace loss (also for tools and tests). code: CarSpec.code, "CAR<n>" when it is empty.
+std::string rival_issue_text(const std::string &code, float pace);        // "ISSUE · VER · -0.8 S/LAP"
+std::string rival_retired_text(const std::string &code, const Fault &f);  // "RETIRED · ALO · MGU-K"
+// The system part: the most specific system the fault needs (ers -> "MGU-K", active_aero -> "AERO", <= 10
+// characters), or the first 10 characters of its name when it needs none.
+float rival_scale(float pace); // engine.power_scale: 1 - 0.1 x pace, within 0.80-0.99
+
+// The engine copies what it needs from Data: Data does not have to outlive it.
+class Engine {
+public:
+    Engine(const Data &data, const SessionSpec &spec);
+    ~Engine();
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
+
+    std::vector<Action> progress(int car, int lap, int sector);
+    std::vector<Action> row(Row r, int value);
+    std::vector<Action> pit_served(int car);
+    std::vector<Action> ask();
+    std::vector<Action> finish();
+
+    const Debrief &debrief() const;
+    EngineView view() const;
+    const std::vector<Planned> &planned() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace sw

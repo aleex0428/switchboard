@@ -1,0 +1,235 @@
+{
+  "_comment": "KERS faults (2009-2013) and the DRS faults (2011-2025). No aero field moves the car, so the DRS uses the plan's proxies: stuck shut = engine.power_scale 0.96-0.98 (no top speed); stuck open = brakes.pressure 0.85-0.9 and the bias to the rear (unstable braking).",
+  "faults": [
+    {
+      "id": "kers_temp",
+      "name": "KERS TEMP",
+      "row": "energy",
+      "eras": ["kers_2009", "kers_drs_2011"],
+      "needs": ["kers"],
+      "weight": 1.0,
+      "rival_pace": 0.4,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 40000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 2}
+          ],
+          "message": "KERS battery temperature is high, the boost is derated."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 25000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 3}
+          ],
+          "message": "KERS still heating up, we are losing the boost."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 10000},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 4}
+          ],
+          "message": "KERS battery is overheating badly."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 0},
+            {"field": "ers.wear_rate_mguk", "op": "x", "value": 5},
+            {"field": "engine.power_scale", "op": "x", "value": 0.97}
+          ],
+          "message": "KERS at critical temperature, the system is shutting down.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
+      "safe_after": 3,
+      "hints": ["ENERGY -> CHARGE ONLY", "KERS battery is hot, stop using the boost for a few laps.", "ENERGY"],
+      "fixed_msg": "Charge only, no boost. The battery is cooling down.",
+      "safe_msg": "KERS temps are fine. You can go back to ENERGY NORMAL."
+    },
+    {
+      "id": "kers_fail",
+      "name": "KERS FAILURE",
+      "row": "energy",
+      "eras": ["kers_2009", "kers_drs_2011"],
+      "needs": ["kers"],
+      "weight": 0.7,
+      "rival_pace": 0.5,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 45000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.8}
+          ],
+          "message": "KERS electrical fault, the motor current is unstable."
+        },
+        {
+          "after": 1,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 30000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.6}
+          ],
+          "message": "KERS fault growing, isolation warning on the car."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 15000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.4},
+            {"field": "engine.power_scale", "op": "x", "value": 0.98}
+          ],
+          "message": "KERS isolation fault, the system could catch fire."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 0},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0},
+            {"field": "engine.power_scale", "op": "x", "value": 0.95}
+          ],
+          "message": "KERS has failed, the car is not safe to touch.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "fix_cost": [{"field": "ers.harvest_scale", "op": "x", "value": 0}],
+      "safe_after": 2,
+      "sequel": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
+      "hints": ["ENERGY -> KERS OFF", "KERS isolation warning, switch the KERS off.", "ENERGY"],
+      "fixed_msg": "KERS is off. No boost until the end.",
+      "safe_msg": "System isolated. You can go back to ENERGY NORMAL, still no boost."
+    },
+    {
+      "id": "kers_control",
+      "name": "KERS CONTROL",
+      "row": "energy",
+      "eras": ["kers_2009", "kers_drs_2011"],
+      "needs": ["kers"],
+      "weight": 0.6,
+      "rival_pace": 0.4,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 50000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.85}
+          ],
+          "message": "The KERS boost is cutting in and out."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 35000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.7}
+          ],
+          "message": "KERS control unit glitching, the battery is not charging."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 20000},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.5}
+          ],
+          "message": "KERS control is lost on most of the lap."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "ers.max_deploy_power", "op": "s", "value": 0},
+            {"field": "ers.harvest_scale", "op": "x", "value": 0.3},
+            {"field": "engine.power_scale", "op": "x", "value": 0.98}
+          ],
+          "message": "The KERS control unit has crashed.",
+          "retire": true
+        }
+      ],
+      "fix_value": 3,
+      "safe_after": 2,
+      "pit_reset": true,
+      "hints": ["ENERGY -> KERS RESET, or BOX for a reset", "KERS boost cutting in and out: the control unit. Reset it or box.", "ENERGY"],
+      "fixed_msg": "KERS control reset, the boost is back.",
+      "safe_msg": "KERS control is stable. You can go back to ENERGY NORMAL."
+    },
+    {
+      "id": "drs_open",
+      "name": "DRS STUCK OPEN",
+      "row": "aero",
+      "eras": ["kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["drs"],
+      "weight": 0.6,
+      "rival_pace": 0.8,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.9},
+            {"field": "brakes.bias", "op": "x", "value": 0.97}
+          ],
+          "message": "The DRS flap is not closing fully, the rear is light on braking."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.88},
+            {"field": "brakes.bias", "op": "x", "value": 0.95}
+          ],
+          "message": "DRS still half open, the car is unstable into the corners."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.85},
+            {"field": "brakes.bias", "op": "x", "value": 0.93}
+          ],
+          "message": "The flap is stuck open, the rear wing could fail.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+      "safe_after": 3,
+      "hints": ["AERO DEVICE -> DRS DISABLED", "The flap is not closing and the rear is loose on braking. Kill the DRS.", "AERO DEVICE"],
+      "fixed_msg": "DRS disabled, the hydraulics hold the flap shut.",
+      "safe_msg": "The flap closes properly again. You can go back to DRS NORMAL."
+    },
+    {
+      "id": "drs_closed",
+      "name": "DRS STUCK SHUT",
+      "row": "aero",
+      "eras": ["kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025"],
+      "needs": ["drs"],
+      "weight": 0.5,
+      "rival_pace": 0.4,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "DRS is not opening, the actuator is not responding."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
+          "message": "Still no DRS, we are a sitting duck on the straights."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.96}],
+          "message": "The DRS actuator is leaking hydraulic fluid.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "safe_after": 2,
+      "pit_reset": true,
+      "hints": ["AERO DEVICE -> DRS RESET, or BOX for a reset", "DRS is not opening on the straights. Reset the system or box.", "AERO DEVICE"],
+      "fixed_msg": "DRS reset, the flap opens again.",
+      "safe_msg": "DRS works fine. You can go back to DRS NORMAL."
+    }
+  ]
+}

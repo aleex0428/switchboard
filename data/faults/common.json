@@ -1,0 +1,245 @@
+{
+  "_comment": "Faults every era can have: engine, brakes, hydraulics, fuel, sensors.",
+  "faults": [
+    {
+      "id": "engine_overheat",
+      "name": "ENGINE TEMP",
+      "row": "cooling",
+      "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["engine"],
+      "weight": 1.0,
+      "rival_pace": 0.7,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "Water temp is climbing, 125 degrees and rising."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.96},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
+          ],
+          "message": "Temps still going up, the engine is losing power."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.93},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
+          ],
+          "message": "Engine is too hot, it is protecting itself."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
+          ],
+          "message": "Critical engine temps. We are losing the engine.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.985}],
+      "safe_after": 3,
+      "hints": ["COOLING -> MAX", "Engine temps rising, open up the cooling.", "COOLING"],
+      "fixed_msg": "Good, temps are coming down. Keep COOLING on MAX.",
+      "safe_msg": "Temps are stable. You can go back to COOLING NORMAL."
+    },
+    {
+      "id": "fuel_pressure",
+      "name": "FUEL PRESSURE",
+      "row": "ecu",
+      "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["fuel"],
+      "weight": 0.8,
+      "rival_pace": 0.8,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.98},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -400}
+          ],
+          "message": "Fuel pressure is dropping, we see misfires."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.96},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -800}
+          ],
+          "message": "Fuel pressure low, the engine is cutting out."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.93},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1200}
+          ],
+          "message": "Pressure very low, big misfires on corner exit."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1500}
+          ],
+          "message": "Fuel pressure critical, the engine is starving.",
+          "retire": true
+        }
+      ],
+      "fix_value": 1,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+      "safe_after": 2,
+      "hints": ["ECU -> DEFAULT", "Fuel pressure dropping, check the engine maps on the ECU.", "ECU"],
+      "fixed_msg": "Default map is in, fuel pressure is holding.",
+      "safe_msg": "Pressure is stable. You can go back to ECU NORMAL."
+    },
+    {
+      "id": "sensor_drift",
+      "name": "SENSOR DRIFT",
+      "row": "ecu",
+      "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["sensors"],
+      "weight": 0.8,
+      "rival_pace": 0.5,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
+          "message": "A throttle sensor is drifting, the pedal map is off."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.96},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
+          ],
+          "message": "Sensor drift getting worse, torque is inconsistent."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.93},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
+          ],
+          "message": "Big sensor fault, the ECU is limiting the engine."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
+          ],
+          "message": "The ECU has lost the sensor. Engine in safe mode.",
+          "retire": true
+        }
+      ],
+      "fix_value": 2,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+      "safe_after": 3,
+      "pit_reset": true,
+      "hints": ["ECU -> BACKUP SENSOR, or BOX for a reset", "Throttle feels odd, a sensor is drifting. Check the ECU.", "ECU"],
+      "fixed_msg": "On the backup sensor now, readings are good.",
+      "safe_msg": "Sensor recalibrated. You can go back to ECU NORMAL."
+    },
+    {
+      "id": "brake_temp",
+      "name": "BRAKE TEMP",
+      "row": "brake",
+      "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["brakes"],
+      "weight": 1.0,
+      "rival_pace": 0.6,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [{"field": "brakes.pressure", "op": "x", "value": 0.92}],
+          "message": "Front brake temps are high, over 1100 degrees."
+        },
+        {
+          "after": 2,
+          "effects": [{"field": "brakes.pressure", "op": "x", "value": 0.86}],
+          "message": "Brakes overheating, the pedal is going long."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.8},
+            {"field": "brakes.bias", "op": "x", "value": 0.95}
+          ],
+          "message": "Brakes glazing, the front-left is fading badly."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "brakes.pressure", "op": "x", "value": 0.75},
+            {"field": "brakes.bias", "op": "x", "value": 0.93}
+          ],
+          "message": "Brake temps critical, we are close to a failure.",
+          "retire": true
+        }
+      ],
+      "fix_value": 3,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
+      "safe_after": 3,
+      "hints": ["BRAKE SYSTEM -> COOL", "Brake temps very high and the pedal is long. Cool them.", "BRAKE SYSTEM"],
+      "fixed_msg": "Brake cooling open, temps coming down.",
+      "safe_msg": "Brake temps are fine. You can go back to BRAKE NORMAL."
+    },
+    {
+      "id": "hydraulics",
+      "name": "HYDRAULICS",
+      "row": "strat",
+      "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
+      "needs": ["hydraulics"],
+      "weight": 0.5,
+      "rival_pace": 1.0,
+      "stages": [
+        {
+          "after": 0,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.98},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
+          ],
+          "message": "Hydraulic pressure is dropping, shifts are slow."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.95},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
+          ],
+          "message": "Losing hydraulics, the gearbox is struggling."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.92},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
+          ],
+          "message": "Hydraulic pressure very low, we may lose gears."
+        },
+        {
+          "after": 2,
+          "effects": [
+            {"field": "engine.power_scale", "op": "x", "value": 0.9},
+            {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1500}
+          ],
+          "message": "Hydraulic pressure is almost gone.",
+          "retire": true
+        }
+      ],
+      "fix_value": 4,
+      "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
+      "safe_after": 4,
+      "pit_reset": true,
+      "hints": ["STRAT -> 1, or BOX for a reset", "Shifts are slow, hydraulic pressure is dropping. Low STRAT.", "STRAT"],
+      "fixed_msg": "STRAT 1 is holding the pressure. Keep it there.",
+      "safe_msg": "Hydraulics are stable. You can go back to the default STRAT."
+    }
+  ]
+}

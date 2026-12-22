@@ -1,6 +1,6 @@
 # SWITCHBOARD
 
-`alexs.switchboard` 0.1.0, by Alex Sánchez. MIT licence.
+`alexs.switchboard` 0.1.1, by Alex Sánchez. MIT licence.
 
 "Strat 5." "Brake-by-wire to default." "KERS off." Racing drivers spend the race on the switches of the steering wheel,
 and SWITCHBOARD brings that to F1 25. During the session your car develops technical faults that fit its era, and you
@@ -79,7 +79,7 @@ The steering-wheel screen is an entry of the game's own **HUD editor**: move it,
   of the session.
 
 ## Needs
-- Swofty Launcher 1.10.86 or later. Steam.
+- Swofty Launcher 1.10.128 or later. Steam.
 - The experimental features `overlay` and `telemetry`.
 
 ## Build

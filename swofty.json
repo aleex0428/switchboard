@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "alexs.switchboard",
   "name": "SWITCHBOARD",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Alex Sánchez",
   "description": "Technical faults for every era of F1: your car and the rivals' cars develop period-correct problems (brakes, ERS, ECU, cooling, aero devices) and you fix them from a dedicated MFD page, with an engineer on the radio and a steering-wheel screen widget.",
   "license": "MIT",
@@ -14,7 +14,7 @@
   "category": "gameplay",
   "compat": {
     "game": "f1_25",
-    "launcher": ">=1.10.86",
+    "launcher": ">=1.10.128",
     "platforms": [
       "steam"
     ]
@@ -193,7 +193,8 @@
       {
         "dll": "native/switchboard.dll",
         "files": [
-          "data/"
+          "data/",
+          "native/include/LICENSE-SDK"
         ]
       }
     ]

@@ -26,4 +26,4 @@ Find these in **ADDON SETTINGS**: engineer hints (Engineer, Hint or Blind), faul
 - **An early version.** Played in 2008, 2009, 2014 and 2022 cars, in short races. Career mode, qualifying, 2026, flashbacks and pit resets have only been checked outside the game. Reports are welcome, with the `loader.log` of the session.
 
 ### Needs
-Swofty Launcher 1.10.86 or later. Steam.
+Swofty Launcher 1.10.128 or later. Steam.

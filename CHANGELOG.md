@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- **Needs Swofty Launcher 1.10.128 or later.** SWITCHBOARD needs that version to notice a multiplayer room and stay off in it.
+- The package includes the licence of the Swofty SDK.
+
 ## 0.1.0
 
 The first version.

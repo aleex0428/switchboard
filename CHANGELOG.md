@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.2
+
+A new screen, a one-button fix, a spoken engineer, and a way to learn it.
+
+### Added
+- **Quick fix.** One button of your keyboard, pad or wheel opens a few options; each press marks the next one and it applies when you stop. The MFD page is still there.
+- **The engineer speaks.** All his messages have a voice now (an AI voice, Kokoro-82M's stock voice George), through the game's own radio. Turn it off in the settings if you use another engineer add-on.
+- **Signs before nine of the faults.** Put the fix on in time and the fault never comes.
+- **Practice faults.** In free practice, pick any fault and try its fix, with no score and no consequences.
+- **A guided first race.** Your first race of 3 laps or more brings one easy fault that tells you what to do.
+- **Always show the screen**, a new setting, off by default.
+
+### Changed
+- **A new screen.** A small, clear card when something happens, a tag while there is still something to know, and nothing when all is well. It takes about a third of the space. Your place for it in the HUD editor is kept.
+- **Fewer empty races.** After a race without any fault of yours, the next one is more likely to have one, and after two in a row the third has one for sure. Not with the frequency at Few.
+- **No score for a session without faults.** Only a short "No faults".
+- **Shorter, clearer engineer messages.**
+- **Needs Swofty Launcher 1.13.18 or later.**
+
+### Fixed
+- **A fault that could not be fixed without a mistake first.** If its row was still on the fix from before, the game never saw a change. The row now goes back to NORMAL by itself when the fault comes.
+- **Disqualified on the finish line.** An ignored FUEL FLOW fault could reach its last stage as you took the flag, mostly in short races. Nothing gets worse at the finish now.
+
 ## 0.1.1
 
 - **Needs Swofty Launcher 1.10.128 or later.** SWITCHBOARD needs that version to notice a multiplayer room and stay off in it.

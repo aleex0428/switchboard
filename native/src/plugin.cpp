@@ -3,19 +3,20 @@
 // the game and wires the real SDK into a GameIo. The calls are the ones the phase-0 probe tested in game
 // (switchboard-probe/native/src/probe_plugin.cpp).
 //
-// Task 4: data, cars, eras, the Engine, layers, MFD rows, pit hold, disqualification, radio text lines. Task 5: the
-// steering-wheel widget, painted with the overlay inside the "switchboard" hud.slot (widget.hpp has what it shows).
-// Task 7: the rivals' faults (in the engine; rival_failures and retirements reach it through Settings). Task 8: the
-// debrief card (widget.hpp: debrief_model), always a popup (proven in game) and, when the widget was visible, also
-// painted with the same LCD for 20 s of real time (steady clock: the session clock has stopped). There is no reliable "menu opened" signal
-// in the SDK (flow.state names front-end states but also the results screens that follow the race; the `screen` and
-// `state` events do not fire), so the 20 s timeout and the next session.start are the only ways it ends. Task 9: the
+// Task 4: data, cars, eras, the Engine, layers, MFD rows, pit hold, disqualification, radio text lines. The screen
+// (screen.hpp: what and when; draw.hpp: how) is painted with the overlay inside the "switchboard" hud.slot. The rivals'
+// faults are in the engine; rival_failures and retirements reach it through Settings. The debrief (debrief.hpp) goes on
+// the screen for some seconds of real time (steady clock: the session clock has stopped) and, with a fault to tell, in a
+// popup. There is no reliable "menu opened" signal in the SDK (flow.state names front-end states but also the results
+// screens that follow the race; the `screen` and `state` events do not fire), so its time and the next session.start are
+// the only ways it ends. Task 9: the
 // team's trust in career mode (trust.hpp): read when the run starts (Settings.trust; -1 outside a career and in a
 // room), moved by the debrief's score at the end of a session that produced one (never a restart) and in which the
 // player had at least one fault (Ruling 11), in storage "trust.json" under the career's key (Silly Season 1.1.51's: a
 // tracker key mapped to its save slot; a career created this launch is "<tracker>:new" until its first save).
 #include <swofty/events.hpp>
 #include <swofty/hud_slot.hpp>
+#include <swofty/keybind.hpp>
 #include <swofty/live.hpp>
 #include <swofty/mfd.hpp>
 #include <swofty/mixin.hpp>
@@ -30,6 +31,7 @@
 #include <swofty/systems/sessions.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -43,11 +45,15 @@
 #include <vector>
 
 #include "data.hpp"
+#include "debrief.hpp"
+#include "draw.hpp"
 #include "engine.hpp"
 #include "era.hpp"
 #include "game.hpp"
+#include "quickfix.hpp"
+#include "saved.hpp"
+#include "screen.hpp"
 #include "trust.hpp"
-#include "widget.hpp"
 
 #ifndef SB_VERSION
 #define SB_VERSION "dev" // build.bat passes the manifest's version
@@ -63,6 +69,11 @@ namespace pu = swofty::popup;
 
 SWOFTY_SETTING(std::string_view, hints, "hint");        // engineer | hint | blind
 SWOFTY_SETTING(std::string_view, frequency, "normal");  // few | normal | many
+SWOFTY_SETTING(std::string_view, quick_button, "none"); // a keybind token
+SWOFTY_SETTING(bool, quick_wheel, false);
+SWOFTY_SETTING(std::string_view, practice_fault, "random"); // a fault's id, or random
+SWOFTY_SETTING(bool, voice, true);
+SWOFTY_SETTING(bool, always_show, false);
 SWOFTY_SETTING(bool, rival_failures, true);
 SWOFTY_SETTING(bool, retirements, false);
 
@@ -174,17 +185,22 @@ struct RealIo : sw::GameIo {
             return "invalid";
         return result_name(sessions::disqualify(cars::live::Car(uint32_t(car))));
     }
-    std::string radio(int car, const std::string &text) override
+    sw::RadioPost radio(int car, const std::string &text, const std::vector<std::string> &clips) override
     {
         if (!rd::available())
-            return "unavailable";
+            return {"unavailable"};
+        if (!clips.empty() && !rd::clips_supported())
+            return {"off"}; // the text goes alone
         rd::Message m;
         m.text = text;
         m.vehicle = car >= 0 ? uint8_t(car) : rd::NO_CAR;
-        m.role = rd::Role::engineer;
+        m.role = rd::Role::engineer; // with audio it goes through the game's own engineer: his radio, volume and subtitles
         m.category = rd::Category::other;
-        return rd::name(rd::post(m).result);
+        m.clips = clips;
+        const rd::Posted p = rd::post(m);
+        return {rd::name(p.result), p.id};
     }
+    std::string radio_cancel(uint32_t id) override { return rd::available() ? rd::name(rd::cancel(id)) : "unavailable"; }
     void log(const std::string &line) override { swofty::log("[switchboard] %s", line.c_str()); }
 };
 
@@ -214,6 +230,7 @@ struct State {
     std::string trust_key;     // Task 9: the career's key this session (empty: not career mode, or in a room)
     bool trust_done = false;   // the session's score has moved the trust (once per session)
     sw::CareerTrack track;     // the career created this launch (career.created .. career.unloaded)
+    std::string quick_token = "?"; // the button's setting as last read
 };
 
 State &st()
@@ -222,7 +239,7 @@ State &st()
     return s;
 }
 
-// ---- the widget ----
+// ---- the screen ----
 
 constexpr bool same_text(const char *a, const char *b)
 {
@@ -230,25 +247,39 @@ constexpr bool same_text(const char *a, const char *b)
         ++a, ++b;
     return *a == *b;
 }
-static_assert(same_text(sw::kSlotAnchor, "left"), "kSlot's anchor must match widget.hpp's kSlotAnchor");
-// the widget's slot: the same id, name, rect and anchor as hud/slots.json (plugin_test checks the file)
+static_assert(same_text(sw::kSlotAnchor, "left"), "kSlot's anchor must match draw.hpp's kSlotAnchor");
+// the screen's slot: the same id, name, rect and anchor as hud/slots.json (plugin_test checks the file)
 constexpr hs::Slot kSlot{sw::kSlotId,     sw::kSlotName,    sw::kSlotRect[0], sw::kSlotRect[1],
                          sw::kSlotRect[2], sw::kSlotRect[3], hs::Anchor::left};
 
-// What the widget draws: the flow thread copies the Game's model in (publish), the paint callback (render thread)
-// copies it out. The slot fields are the paint callback's own.
+// What the screen draws: the flow thread copies the Game's model in (publish), the paint callback (render thread)
+// copies it out. The slot fields and the painter are the paint callback's own.
 struct Hud {
     std::mutex m;
-    sw::WidgetModel model;
-    // the debrief card: set at session.end, painted for sw::kDebriefSeconds of real time from card_t0 (wall_now())
-    sw::DebriefModel card;
+    sw::ScreenModel model;
+    // the debrief: set at session.end, painted for card.seconds of real time from card_t0 (wall_now())
+    sw::DebriefCard card;
     double card_t0 = 0;
-    bool slot_visible = false; // the slot was visible at the latest paint (decides widget or popup at session end)
+    bool slot_visible = false; // the slot was visible at the latest paint (is the debrief seen on the screen?)
     bool slot_named = false, slot_logged = false;
     float lx = 0, ly = 0, ls = 0;
     int lvis = -1, lres = -1, llive = -1;
+    sw::Painter painter;
+    // the quick fix's button: the flow thread writes what to look for (under m), the paint callback reads the input,
+    // the only place it can, and counts the presses; on_frame takes them
+    swofty::keybind::Binding key;
+    int wheel = -1;           // the wheel's button, -1: none
+    bool learn_asked = false; // "Set wheel button" was pressed
+    std::atomic<int> taps{0};
+    std::atomic<int> learnt{-1}; // the button just learnt; -2: given up; -1: nothing to tell
+    // the paint callback's own
+    bool key_down = false;
+    sw::WheelLearn learn;
+    sw::Learn learn_said = sw::Learn::waiting;
+    double learn_until = -1;
 };
 Hud hud;
+bool own_font = false; // Barlow Semi Condensed loaded (written once, before the paint callback is registered)
 
 // Real seconds on a steady clock (the session clock stops when the session ends).
 double wall_now()
@@ -259,96 +290,71 @@ double wall_now()
 
 void publish(State &s)
 {
-    sw::WidgetModel w = s.game.widget();
     std::lock_guard<std::mutex> lk(hud.m);
-    hud.model = std::move(w);
+    hud.model = s.game.screen();
 }
 
-uint32_t rgba(uint32_t rgb, float opacity, uint32_t alpha = 255)
-{
-    const float o = opacity < 0 ? 0 : opacity > 1 ? 1 : opacity;
-    return (rgb << 8) | uint32_t(float(alpha) * o);
-}
+// draw.hpp's canvas over the launcher's overlay.
+struct OverlayCanvas : sw::Canvas {
+    ov::Paint *p;
+    explicit OverlayCanvas(ov::Paint *paint) : p(paint) {}
 
-// The LCD's colours.
-constexpr uint32_t kGlass = 0x050605, kBezel = 0x2a2d2a, kStrip = 0x0c120d, kLedOff = 0x1b1d1b;
-constexpr uint32_t kInkGreen = 0x5cff8a, kInkAmber = 0xffb21e;
-
-uint32_t led_rgb(sw::Led l)
-{
-    switch (l) {
-    case sw::Led::green: return 0x22e05a;
-    case sw::Led::amber: return 0xffa000;
-    case sw::Led::red: return 0xff2a2a;
-    case sw::Led::blue: return 0x2a7bff;
-    default: return kLedOff;
+    static ov::TextStyle style(float px, sw::Face f)
+    {
+        ov::TextStyle s;
+        s.size = px;
+        if (own_font) s.font = f == sw::Face::medium ? "sb-medium" : "sb-semibold";
+        return s;
     }
+    void round_rect(float x, float y, float w, float h, float r, uint32_t rgba) override { ov::rect_rounded(p, x, y, w, h, r, rgba); }
+    void rect(float x, float y, float w, float h, uint32_t rgba) override { ov::rect(p, x, y, w, h, rgba); }
+    void outline(float x, float y, float w, float h, float r, float thick, uint32_t rgba) override
+    {
+        ov::rect_rounded_outline(p, x, y, w, h, r, thick, rgba);
+    }
+    void line(const float *xy, int points, float thick, uint32_t rgba, bool closed) override
+    {
+        ov::polyline(p, xy, uint32_t(points), thick, rgba, closed);
+    }
+    void text(float x, float y, float px, sw::Face f, uint32_t rgba, std::string_view s, int align) override
+    {
+        ov::TextStyle st = style(px, f);
+        st.rgba = rgba;
+        st.align = (align > 0 ? ov::align::right : ov::align::left) | ov::align::top;
+        ov::text(p, x, y, st, s);
+    }
+    float text_width(float px, sw::Face f, std::string_view s) override
+    {
+        float w = 0, h = 0;
+        ov::measure(p, style(px, f), s, &w, &h);
+        return w;
+    }
+    void clip(float x, float y, float w, float h) override { ov::push_clip(p, x, y, w, h); }
+    void unclip() override { ov::pop_clip(p); }
+};
+
+// The fonts, once, before the first paint. Without them the screen uses the launcher's own.
+void load_fonts()
+{
+    const ov::Result a = ov::load_font("sb-medium", "data/fonts/BarlowSemiCondensed-Medium.ttf");
+    const ov::Result b = ov::load_font("sb-semibold", "data/fonts/BarlowSemiCondensed-SemiBold.ttf");
+    own_font = a == ov::Result::ok && b == ov::Result::ok;
+    log("[switchboard] font medium %s semibold %s", ov::name(a), ov::name(b));
 }
 
-uint32_t ink_rgb(sw::Ink i) { return i == sw::Ink::amber ? kInkAmber : kInkGreen; }
-
-// One line of 5x7 characters from column `col`, `d` pixels per dot: only the lit dots are drawn.
-void draw_text(ov::Paint *p, float x, float y, float d, int col, std::string_view text, uint32_t color)
+// What the HUD editor shows while the player places the slot.
+sw::ScreenModel sample()
 {
-    const float dot = std::max(1.0f, d * 0.84f);
-    int c = col;
-    for (uint32_t cp : sw::codepoints(text)) {
-        if (c >= sw::kCols)
-            break;
-        const uint8_t *g = sw::glyph(cp);
-        if (!g)
-            g = sw::glyph('?');
-        const float cx = x + float(c) * 6 * d;
-        for (int r = 0; r < 7; ++r)
-            for (int b = 0; b < 5; ++b)
-                if (g[r] & (0x10 >> b))
-                    ov::rect(p, cx + float(b) * d, y + float(r) * d, dot, dot, color);
-        ++c;
-    }
-}
-
-// The LCD: `leds` (red ones blink when `blink`) and three text lines.
-void draw_lcd(ov::Paint *p, const hs::Placement &at, const std::array<sw::Led, sw::kLeds> &leds, bool blink,
-              const std::array<sw::LcdLine, 3> &lines, double t)
-{
-    const float o = at.opacity, x = at.x, y = at.y, w = at.w, h = at.h;
-    const float pad = h * 0.07f;
-    ov::rect_rounded(p, x, y, w, h, h * 0.10f, rgba(kGlass, o, 0xee));
-    ov::rect_rounded_outline(p, x, y, w, h, h * 0.10f, std::max(1.0f, h * 0.015f), rgba(kBezel, o));
-    // the LED row
-    const float led_h = h * 0.15f, cell = (w - 2 * pad) / float(sw::kLeds);
-    const float rad = std::min(cell * 0.30f, led_h * 0.5f), cy = y + pad + led_h * 0.5f;
-    const bool blink_off = blink && std::fmod(t, 0.5) >= 0.3;
-    for (int i = 0; i < sw::kLeds; ++i) {
-        sw::Led l = leds[size_t(i)];
-        if (l == sw::Led::red && blink_off)
-            l = sw::Led::off;
-        const float cx = x + pad + cell * (float(i) + 0.5f);
-        if (ov::v2()) {
-            if (l != sw::Led::off)
-                ov::circle(p, cx, cy, rad * 1.45f, rgba(led_rgb(l), o, 0x40)); // the glow
-            ov::circle(p, cx, cy, rad, rgba(led_rgb(l), o));
-        } else {
-            ov::rect(p, cx - rad, cy - rad, rad * 2, rad * 2, rgba(led_rgb(l), o));
-        }
-    }
-    // three lines of dot-matrix text, sized so kCols columns and 3 lines fit
-    const float ty = y + pad + led_h + h * 0.06f, th = y + h - pad - ty, tw = w - 2 * pad;
-    const float d = std::max(0.5f, std::min(th / 23.0f, tw / float(6 * sw::kCols - 1)));
-    const float tx = x + pad + (tw - float(6 * sw::kCols - 1) * d) * 0.5f;
-    for (int i = 0; i < 3; ++i) {
-        const float ly = ty + float(i) * 8 * d;
-        ov::rect(p, tx - d, ly - d * 0.5f, float(6 * sw::kCols + 1) * d, 8 * d, rgba(kStrip, o)); // the segment strip
-        const sw::LcdLine &l = lines[size_t(i)];
-        draw_text(p, tx, ly, d, 0, l.left, rgba(ink_rgb(l.left_ink), o));
-        if (!l.right.empty())
-            draw_text(p, tx, ly, d, sw::kCols - sw::columns(l.right), l.right, rgba(ink_rgb(l.right_ink), o));
-    }
-}
-
-void draw_lcd(ov::Paint *p, const hs::Placement &at, const sw::WidgetModel &m, double t)
-{
-    draw_lcd(p, at, m.leds, m.blink, sw::layout(m, sw::kCols, t), t);
+    sw::ScreenModel m;
+    m.form = sw::Form::card;
+    m.tint = sw::Tint::amber;
+    m.icon = sw::Icon::brake;
+    m.title = "Switchboard";
+    m.right = "2 laps";
+    m.line = "Your car's faults show here";
+    m.stage = 2;
+    m.stages = 4;
+    return m;
 }
 
 // Logs the slot's placement and the get result once whenever one of them changes (not while the player drags it in
@@ -375,6 +381,48 @@ void log_slot(const hs::Placement &at, hs::Result r)
         r == hs::Result::ok ? "ok" : r == hs::Result::no_slot ? "no_slot" : "unavailable", live);
 }
 
+// The quick fix's button, once a frame. `seen`: the screen is on, so the player sees the options; without it a press
+// does nothing.
+void read_input(SwoftyPaint *p, bool seen)
+{
+    swofty::keybind::Binding key;
+    int wheel;
+    {
+        std::lock_guard<std::mutex> lk(hud.m);
+        key = hud.key;
+        wheel = hud.wheel;
+        if (hud.learn_asked) {
+            hud.learn_asked = false;
+            hud.learn.start(wall_now());
+        }
+    }
+    if (key.kind == swofty::keybind::Binding::None && wheel < 0 && !hud.learn.on())
+        return; // nobody asked: the input is not read at all
+    const ov::Input in = ov::input(p);
+    if (hud.learn.on()) {
+        const double t = wall_now();
+        const std::optional<int> got = hud.learn.frame(in.joy_buttons, t);
+        if (!hud.learn.on()) {
+            hud.learn_said = got ? sw::Learn::saved : sw::Learn::timeout;
+            hud.learn_until = t + 3;
+            hud.learnt = got ? *got : -2;
+        }
+        return; // the button being learnt is not a press
+    }
+    // steering with the left stick also holds the d-pad: that is not a press
+    using Binding = swofty::keybind::Binding;
+    const sw::Dpad dir = key.kind != Binding::Pad            ? sw::Dpad::none
+                         : key.code == SWOFTY_PAD_UP         ? sw::Dpad::up
+                         : key.code == SWOFTY_PAD_DOWN       ? sw::Dpad::down
+                         : key.code == SWOFTY_PAD_LEFT       ? sw::Dpad::left
+                         : key.code == SWOFTY_PAD_RIGHT      ? sw::Dpad::right
+                                                             : sw::Dpad::none;
+    const bool pressed = (key.pressed(in, hud.key_down) && !sw::by_stick(dir, in.pad_lx, in.pad_ly)) || (wheel >= 0 && in.joy_hit(uint32_t(wheel)));
+    hud.key_down = key.down(in);
+    if (pressed && seen)
+        ++hud.taps;
+}
+
 void paint(SwoftyPaint *p, void *)
 {
     if (!hud.slot_named) {
@@ -393,33 +441,24 @@ void paint(SwoftyPaint *p, void *)
         std::lock_guard<std::mutex> lk(hud.m);
         hud.slot_visible = drawable;
     }
+    read_input(p, drawable && !at.editor_open);
     if (!drawable)
         return;
     const double t = wall_now();
-    if (at.editor_open) { // a preview while the player places it
-        draw_lcd(p, at, sw::preview_model(), t);
-        return;
-    }
-    sw::WidgetModel m;
-    sw::DebriefModel card;
-    double elapsed = 0;
-    {
+    sw::ScreenModel m;
+    if (at.editor_open) {
+        m = sample();
+    } else if (hud.learn.on() || t < hud.learn_until) {
+        m = sw::learn_card(hud.learn.on() ? sw::Learn::waiting : hud.learn_said);
+    } else {
         std::lock_guard<std::mutex> lk(hud.m);
-        if (hud.card.show) {
-            elapsed = t - hud.card_t0;
-            if (sw::debrief_live(elapsed))
-                card = hud.card;
-            else
-                hud.card = sw::DebriefModel{}; // its 20 s are over
-        }
-        m = hud.model;
+        const int page = sw::debrief_page(hud.card, t - hud.card_t0);
+        if (page < 0)
+            hud.card = sw::DebriefCard{}; // none, or its time is over
+        m = page < 0 ? hud.model : hud.card.pages[size_t(page)];
     }
-    if (card.show) {
-        draw_lcd(p, at, card.leds, false, card.pages[size_t(sw::debrief_page(card, elapsed))].lines, t);
-        return;
-    }
-    if (m.visible)
-        draw_lcd(p, at, m, t);
+    OverlayCanvas canvas(p);
+    hud.painter.paint(canvas, {at.x, at.y, at.w, at.h, at.opacity, fw, fh}, m, t);
 }
 
 // ---- data ----
@@ -544,16 +583,38 @@ const char *file_is_name(sw::FileIs f)
 
 // trust.json: `text` gets it when it is there ("" otherwise). The core says "invalid" both for a missing file and a
 // failed read, so a read that fails asks the size: only a missing file is absent.
-sw::FileIs read_trust_file(std::string &text)
+sw::FileIs read_file(const char *name, std::string &text)
 {
     text.clear();
-    const storage::Result r = storage::read(sw::kTrustFile, text);
+    const storage::Result r = storage::read(name, text);
     uint64_t n = 0;
-    const storage::Result z = r == storage::Result::ok ? r : storage::size(sw::kTrustFile, &n);
+    const storage::Result z = r == storage::Result::ok ? r : storage::size(name, &n);
     const sw::FileIs f = sw::trust_file_is(io_of(r), io_of(z));
     if (f != sw::FileIs::there)
         text.clear();
     return f;
+}
+
+sw::FileIs read_trust_file(std::string &text) { return read_file(sw::kTrustFile, text); }
+
+// state.json; one that is not there or does not read gives the defaults.
+void load_saved(State &s)
+{
+    std::string text;
+    const sw::FileIs f = storage::available() ? read_file(sw::kStateFile, text) : sw::FileIs::unreadable;
+    const sw::Saved v = f == sw::FileIs::there ? sw::parse_saved(text) : sw::Saved{};
+    s.game.set_saved(v);
+    swofty::log("[switchboard] state %s intro %d dry %d wheel %d", file_is_name(f), v.intro_done ? 1 : 0, v.dry, v.wheel);
+}
+
+// Writes state.json when a run changed it. If it cannot, the Game still remembers it until the game closes.
+void keep_saved(State &s)
+{
+    if (!s.game.saved_changed())
+        return;
+    const sw::Saved &v = s.game.saved();
+    const storage::Result w = storage::write(sw::kStateFile, sw::saved_text(v));
+    swofty::log("[switchboard] state write %s intro %d dry %d wheel %d", storage::name(w), v.intro_done ? 1 : 0, v.dry, v.wheel);
 }
 
 // The career's raw id (Silly Season's career_id(), plugin.cpp lines 679-685).
@@ -657,6 +718,10 @@ void apply_trust(State &s)
     const auto &db = s.game.debrief();
     if (!db || s.trust_key.empty() || s.trust_done)
         return;
+    if (db->intro) { // the first race's guided fault moves nobody's trust
+        s.trust_done = true;
+        return;
+    }
     s.trust_done = true;
     std::string text;
     if (read_trust_file(text) == sw::FileIs::unreadable) {
@@ -732,7 +797,8 @@ bool build_input(State &s, sw::SessionInput &in)
             kind_from = "context";
         } else if (sess->type == 0) {
             in.kind = ct == events::SessionType::race ? sw::Kind::race : ct == events::SessionType::sprint ? sw::Kind::sprint
-                      : ct == events::SessionType::qualifying ? sw::Kind::qualifying : sw::Kind::other;
+                      : ct == events::SessionType::qualifying ? sw::Kind::qualifying
+                      : ct == events::SessionType::practice ? sw::Kind::practice : sw::Kind::other;
             kind_from = "context";
         }
     }
@@ -794,7 +860,7 @@ void on_session_start(const SwoftyEvent *, void *)
     std::lock_guard<std::recursive_mutex> lk(s.m);
     {
         std::lock_guard<std::mutex> hl(hud.m);
-        hud.card = sw::DebriefModel{}; // a new session: the last card is over
+        hud.card = sw::DebriefCard{}; // a new session: the last card is over
     }
     s.in_session = true;
     s.paused = false;
@@ -810,29 +876,27 @@ void on_session_start(const SwoftyEvent *, void *)
     publish(s);
 }
 
-// The debrief of the session that just ended: always a popup, and also on the widget when its slot was visible at the last paint.
+// The debrief of the session that just ended: on the screen when its slot was visible at the last paint, and, with a
+// fault to tell, always as a popup.
 void show_debrief(State &s)
 {
     const auto &db = s.game.debrief();
     if (!db)
         return;
-    const sw::DebriefModel card = sw::debrief_model(*db);
+    const sw::DebriefCard card = sw::debrief_card(*db);
     bool visible;
     {
         std::lock_guard<std::mutex> lk(hud.m);
         visible = hud.slot_visible;
+        if (visible) {
+            hud.card = card;
+            hud.card_t0 = wall_now();
+        }
     }
-    const sw::DebriefWhere where = sw::debrief_where(card.show, visible);
-    if (where.widget) {
-        std::lock_guard<std::mutex> lk(hud.m);
-        hud.card = card;
-        hud.card_t0 = wall_now();
-    }
-    if (where.popup) {
-        const pu::Result r = pu::show(card.title, card.text);
-        swofty::log("[switchboard] debrief card %s pages %u result %s", where.widget ? "widget+popup" : "popup",
-                    unsigned(card.pages.size()), pu::name(r));
-    }
+    const char *result = card.popup ? pu::name(pu::show(card.title, card.text)) : "-";
+    swofty::log("[switchboard] debrief card %s pages %u result %s",
+                visible ? (card.popup ? "screen+popup" : "screen") : (card.popup ? "popup" : "none"),
+                unsigned(card.pages.size()), result);
 }
 
 // session.end: e->a is 0 (the session state exited), 1 (a restart: session.start follows) or 2 (still open when
@@ -848,6 +912,7 @@ void on_session_end(const SwoftyEvent *e, void *)
     if (was_in) {
         show_debrief(s);
         apply_trust(s);
+        keep_saved(s);
     }
 }
 
@@ -901,12 +966,70 @@ void step(State &s, double dt)
     s.game.frame(dt, read_laps(s));
 }
 
+// The button's settings and presses, on the flow thread.
+void quick_button_step(State &s)
+{
+    // what was learnt on the wheel
+    if (const int got = hud.learnt.exchange(-1); got >= 0) {
+        s.game.set_wheel(got);
+        s.quick_token = "?"; // said again below
+        const storage::Result w = storage::write(sw::kStateFile, sw::saved_text(s.game.saved()));
+        swofty::log("[switchboard] wheel learn saved %d result %s", got, storage::name(w));
+    } else if (got == -2) {
+        swofty::log("[switchboard] wheel learn timeout");
+    }
+    const std::string token(std::string_view{quick_button});
+    const int wheel = quick_wheel ? s.game.saved().wheel : -1;
+    using Binding = swofty::keybind::Binding;
+    const std::string now = token + " " + std::to_string(wheel);
+    if (now != s.quick_token) {
+        s.quick_token = now;
+        Binding b = Binding::parse(token);
+        // the mouse's wheel only reaches an addon that holds the focus, so never on track
+        const bool usable = b.kind != Binding::WheelUp && b.kind != Binding::WheelDown && (b.kind != Binding::None || token == "none");
+        if (!usable)
+            b = Binding{};
+        swofty::log("[switchboard] quick input %s %s", token.c_str(),
+                    !usable ? "unusable" : ("wheel " + (wheel < 0 ? std::string("off") : std::to_string(wheel))).c_str());
+        s.game.set_quick_button(b.kind != Binding::None || wheel >= 0);
+        std::lock_guard<std::mutex> lk(hud.m);
+        hud.key = b;
+        hud.wheel = wheel;
+    }
+    const int taps = hud.taps.exchange(0);
+    if (s.in_session && !s.paused)
+        for (int i = 0; i < std::min(taps, 3); ++i)
+            s.game.quick_tap();
+}
+
+// The settings page's buttons (addon.action: only this addon's reach it).
+void on_action(const SwoftyEvent *e, void *)
+{
+    const auto *a = e ? static_cast<const SwoftyAddonAction *>(e->data) : nullptr;
+    if (!a || !a->action_id)
+        return;
+    if (std::string_view(a->action_id) == "set_wheel") {
+        swofty::log("[switchboard] wheel learn start");
+        std::lock_guard<std::mutex> lk(hud.m);
+        hud.learn_asked = true;
+    } else if (std::string_view(a->action_id) == "practice_start") {
+        State &s = st();
+        std::lock_guard<std::recursive_mutex> lk(s.m);
+        const std::string id(std::string_view{practice_fault});
+        s.game.practice(id == "random" ? "" : id);
+    }
+}
+
 void on_frame(double dt, void *)
 {
     State &s = st();
     std::lock_guard<std::recursive_mutex> lk(s.m);
+    s.game.set_always(always_show);
+    s.game.set_voice(voice);
+    quick_button_step(s);
     step(s, dt);
-    publish(s); // the widget's model for the paint callback
+    keep_saved(s);
+    publish(s); // the screen's model for the paint callback
 }
 
 void on_mfd_row(const mfd::events::Row &e, const events::Context &ctx)
@@ -933,6 +1056,7 @@ SWOFTY_ON_LOAD
         std::lock_guard<std::recursive_mutex> lk(s.m);
         load_data(s);
         s.game.set_data(s.data_ok ? &s.data : nullptr);
+        load_saved(s);
     }
 
     auto sub = [](const char *name, SwoftyEventFn fn) {
@@ -945,6 +1069,7 @@ SWOFTY_ON_LOAD
     sub(SWOFTY_EVENT_RACE_START, on_race_start);
     sub(SWOFTY_EVENT_PAUSE, on_pause);
     sub(SWOFTY_EVENT_RESUME, on_resume);
+    sub(SWOFTY_EVENT_ADDON_ACTION, on_action);
     log("[switchboard] on_frame: %s", events::name(events::on_frame(on_frame)));
 
     // the cars' vehicle and team ids, the content id and the room (car.built's context, as the probe found)
@@ -1019,7 +1144,9 @@ SWOFTY_ON_LOAD
     auto rm = events::on<mfd::events::Row>().after(on_mfd_row);
     log("[switchboard] hud.mfd.row: %s", events::name(rm));
 
-    // the steering-wheel widget, inside its hud.slot
+    // the screen, inside its hud.slot
+    if (ov::available())
+        load_fonts();
     log("[switchboard] overlay available %d v2 %d slots available %d", ov::available() ? 1 : 0, ov::v2() ? 1 : 0,
         hs::available() ? 1 : 0);
     log("[switchboard] overlay on_paint: %s",

@@ -4,6 +4,9 @@
     {
       "id": "porpoising",
       "name": "PORPOISING",
+      "title": "Porpoising",
+      "tag": "Bouncing",
+      "hint_short": "Bouncing: lower the strategy",
       "row": "strat",
       "eras": ["ground_2022", "hybrid_2025"],
       "needs": [],
@@ -16,7 +19,8 @@
             {"field": "suspension.rear.ride_height_offset", "op": "s", "value": -0.003},
             {"field": "engine.power_scale", "op": "x", "value": 0.99}
           ],
-          "message": "The car is bouncing on the straights."
+          "message": "The car is bouncing on the straights.",
+          "short": "Bouncing on the straights"
         },
         {
           "after": 2,
@@ -24,7 +28,8 @@
             {"field": "suspension.rear.ride_height_offset", "op": "s", "value": 0.0},
             {"field": "engine.power_scale", "op": "x", "value": 0.97}
           ],
-          "message": "Porpoising getting worse, the floor is stalling."
+          "message": "The bouncing is worse, the floor is stalling.",
+          "short": "Worse, the floor is stalling"
         },
         {
           "after": 2,
@@ -33,7 +38,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.95},
             {"field": "brakes.pressure", "op": "x", "value": 0.9}
           ],
-          "message": "Heavy porpoising, it is hurting the braking."
+          "message": "Heavy bouncing, it is hurting the braking.",
+          "short": "Heavy, it hurts the braking"
         },
         {
           "after": 2,
@@ -43,15 +49,16 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.85}
           ],
           "message": "The floor is damaged from the bouncing.",
+          "short": "The floor is damaged",
           "retire": true
         }
       ],
       "fix_value": 6,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
       "safe_after": 3,
-      "hints": ["STRAT -> 3", "Bouncing on the straights, lower the top speed with STRAT.", "STRAT"],
-      "fixed_msg": "STRAT 3 has calmed the bouncing.",
-      "safe_msg": "The floor is fine. You can go back to the default STRAT."
+      "hints": ["Set strat to three.", "Bouncing on the straights. Lower the strat.", "Something is wrong. Look at the strat."],
+      "fixed_msg": "Strat three has calmed the bouncing.",
+      "safe_msg": "The floor is fine. Back to the normal strat."
     }
   ]
 }

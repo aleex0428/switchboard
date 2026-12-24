@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "voice.hpp"
 
 #include <algorithm>
 #include <cstdarg>
@@ -68,6 +69,13 @@ void RowDebounce::change(Row r, int value, double now)
     s.pending = true;
 }
 
+void RowDebounce::force(Row r, int value)
+{
+    Slot &s = slots_[(int)r];
+    s.value = s.delivered = value;
+    s.pending = false;
+}
+
 std::vector<std::pair<Row, int>> RowDebounce::due(double now)
 {
     std::vector<std::pair<Row, int>> out;
@@ -109,9 +117,10 @@ Settings settings_from(std::string_view hints, std::string_view frequency, bool 
 
 Kind kind_from_live_type(unsigned type)
 {
+    if (type >= 1 && type <= 4) return Kind::practice;
     if (type >= 5 && type <= 14) return Kind::qualifying; // Q1-Q3, short and one-shot; the sprint shootout
     if (type >= 15 && type <= 17) return Kind::race;      // the sprint is told apart only by the event context
-    return Kind::other;                                   // practice, time trial, unknown
+    return Kind::other;                                   // time trial, unknown
 }
 
 const char *kind_name(Kind k)
@@ -120,6 +129,7 @@ const char *kind_name(Kind k)
     case Kind::race: return "race";
     case Kind::sprint: return "sprint";
     case Kind::qualifying: return "qualifying";
+    case Kind::practice: return "practice";
     default: return "other";
     }
 }
@@ -300,6 +310,7 @@ void Game::start(const SessionInput &in)
     if (started_ || engine_) end("start");
     input_ = in;
     begin(in);
+    watch_screen();
 }
 
 void Game::begin(const SessionInput &in)
@@ -316,7 +327,13 @@ void Game::begin(const SessionInput &in)
     off_.clear();
     notice_.clear();
     notice_at_ = -1;
-    shown_rival_.clear();
+    screen_.reset();
+    quick_.close();
+    note_at_ = -1;
+    practice_.reset();
+    practice_over_at_ = -1;
+    practice_lap_ = -1;
+    practice_tick_ = 0;
     if (!data_) {
         off_ = "no_data";
         log("engine off reason no_data");
@@ -355,6 +372,12 @@ void Game::begin(const SessionInput &in)
     if (in.kind == Kind::other) return off("practice", "STANDBY");
     if (player_ < 0) return off("no_player", "STANDBY");
 
+    const bool race = in.kind == Kind::race || in.kind == Kind::sprint;
+    spec_.intro = race && !saved_.intro_done && spec_.laps >= kIntroLaps;
+    spec_.quick_button = quick_button_;
+    spec_.dry = race ? saved_.dry : 0;
+    if (spec_.intro) log("first race fault planned");
+    else if (spec_.dry > 0) log(fmt("empty races %d", spec_.dry));
     engine_ = std::make_unique<Engine>(*data_, spec_);
     log(fmt("engine on planned %d", (int)engine_->planned().size()));
     for (const Planned &p : engine_->planned())
@@ -377,6 +400,7 @@ void Game::room_seen(const std::string &role)
     end("multiplayer");
     input_.room = role;
     begin(input_);
+    watch_screen();
 }
 
 int Game::tick_of(int lap, int sector) const
@@ -388,7 +412,7 @@ int Game::tick_of(int lap, int sector) const
 void Game::frame(double dt, const std::vector<CarLap> &laps)
 {
     clock_ += dt;
-    if (!engine_) return;
+    if (!engine_) return watch_screen();
     // a pit hold the game answered "late": tried again each frame while the engine still wants it (Act::pit_hold 0
     // takes it out of late_), at most kHoldTries times
     for (auto it = late_.begin(); it != late_.end();) {
@@ -412,6 +436,14 @@ void Game::frame(double dt, const std::vector<CarLap> &laps)
     const bool race = spec_.kind == Kind::race || spec_.kind == Kind::sprint;
     for (const CarLap &l : laps) {
         if (!engine_) break;
+        if (spec_.kind == Kind::practice) { // each new lap of the player's is one more, whatever the counter does
+            if (l.car == player_ && l.lap != practice_lap_) {
+                practice_lap_ = l.lap;
+                player_tick_ = ++practice_tick_;
+                carry(engine_->progress(l.car, practice_tick_, 0));
+            }
+            continue;
+        }
         if (l.lap < 1) continue;
         if (race && !racing_ && l.lap < 2) continue; // the grid and the formation lap
         const std::pair<int, int> at{l.lap, l.sector};
@@ -445,6 +477,20 @@ void Game::frame(double dt, const std::vector<CarLap> &laps)
         log(fmt("row settled %s value %d", row_name(r), v));
         carry(engine_->row(r, v));
     }
+    // the quick fix: its option applies as a settled MFD change of that row, which moves with it
+    const bool was_open = quick_.open();
+    if (const std::optional<QuickOption> o = quick_.frame(clock_, engine_->quick_options())) {
+        const std::vector<std::string> *texts = texts_ ? &texts_->rows[(int)o->row] : nullptr;
+        const std::string text = texts && o->value < (int)texts->size() ? (*texts)[o->value] : "";
+        io_.row_value(o->row, o->value);
+        if (!text.empty()) io_.row_text(o->row, text);
+        rows_.force(o->row, o->value);
+        log(fmt("quick apply %s value %d text %s", row_name(o->row), o->value, dash(text)));
+        carry(engine_->row(o->row, o->value));
+    } else if (was_open && !quick_.open()) {
+        log("quick close");
+    }
+    step_practice();
     // the pit hold is one-shot: once the stop held the car to the end it is disarmed and the engine told
     std::vector<std::pair<int, uint32_t>> served;
     for (auto &[car, armed] : holds_) {
@@ -464,7 +510,7 @@ void Game::frame(double dt, const std::vector<CarLap> &laps)
         carry(engine_->pit_served(car));
     }
     watch_view();
-    watch_widget();
+    watch_screen();
 }
 
 void Game::mfd_row(Row r, int new_index, bool pressed)
@@ -478,6 +524,7 @@ void Game::mfd_row(Row r, int new_index, bool pressed)
         return;
     }
     if (r == Row::status) return;
+    close_quick(); // the MFD cuts in: its change is the one that counts
     const std::vector<std::string> *texts = texts_ ? &texts_->rows[(int)r] : nullptr;
     const bool known = texts && new_index >= 0 && new_index < (int)texts->size();
     log(fmt("row %s value %d text %s", row_name(r), new_index, known ? (*texts)[new_index].c_str() : "?"));
@@ -485,8 +532,76 @@ void Game::mfd_row(Row r, int new_index, bool pressed)
     if (engine_) rows_.change(r, new_index, clock_);
 }
 
+void Game::tell(const std::string &note)
+{
+    note_ = note;
+    note_at_ = clock_;
+    watch_screen();
+}
+
+void Game::practice(const std::string &fault_id)
+{
+    if (!engine_) return; // no session, a room, a time trial
+    if (spec_.kind != Kind::practice) return tell("Practice only");
+    log(fmt("practice ask %s", fault_id.empty() ? "random" : fault_id.c_str()));
+    practice_ = fault_id;
+    practice_at_ = clock_ + kPracticeIn;
+}
+
+// The fault asked for in free practice starts a moment later, and is cleared a while after it is over.
+void Game::step_practice()
+{
+    if (practice_ && clock_ >= practice_at_ - 1e-9) {
+        const std::string id = *practice_;
+        practice_.reset();
+        std::vector<Action> acts;
+        if (engine_->practice(id, acts)) {
+            close_quick();
+            carry(acts);
+            log(fmt("practice start %s name %s", id.empty() ? "random" : id.c_str(), engine_->view().name.c_str()));
+        } else {
+            const Fault *f = nullptr;
+            for (const Fault &x : data_->faults)
+                if (x.id == id) f = &x;
+            log(fmt("practice none %s", dash(id)));
+            tell(f && f->needs ? "No " + f->tag : "Not this car");
+        }
+        practice_over_at_ = -1;
+    }
+    if (!engine_->practice_over()) {
+        practice_over_at_ = -1;
+    } else if (practice_over_at_ < 0) {
+        practice_over_at_ = clock_ + kPracticeOut;
+    } else if (clock_ >= practice_over_at_) {
+        practice_over_at_ = -1;
+        carry(engine_->practice_stop());
+        log("practice stop");
+    }
+}
+
+void Game::quick_tap()
+{
+    if (!engine_) return;
+    const bool was_open = quick_.open();
+    quick_.tap(clock_, engine_->quick_options());
+    const QuickView v = quick_.view(clock_);
+    if (!was_open && v.open) log(fmt("quick open options %d", (int)v.options.size()));
+    else if (was_open && !v.open) log("quick close");
+    else if (v.open && v.marked < 0) log("quick mark none");
+    else if (v.open) log(fmt("quick mark %s value %d", row_name(v.options[v.marked].row), v.options[v.marked].value));
+    watch_screen();
+}
+
+void Game::close_quick()
+{
+    if (!quick_.open()) return;
+    quick_.close();
+    log("quick close");
+}
+
 void Game::carry(const std::vector<Action> &acts)
 {
+    bool fresh = true;
     for (const Action &a : acts) {
         switch (a.act) {
         case Act::apply: {
@@ -531,8 +646,21 @@ void Game::carry(const std::vector<Action> &acts)
         }
         case Act::message: {
             if (a.text.empty()) break;
-            const std::string r = io_.radio(a.car, a.text);
-            log(fmt("message car %d radio %s text %s", a.car, r.c_str(), a.text.c_str()));
+            if (fresh) { // what was said before and is still waiting is old news; this moment's lines go together
+                for (const uint32_t id : spoken_) io_.radio_cancel(id);
+                spoken_.clear();
+                fresh = false;
+            }
+            std::vector<std::string> clips;
+            if (voice_)
+                for (const std::string &s : a.say) clips.push_back(clip_path(s));
+            RadioPost p = io_.radio(a.car, a.text, clips);
+            log(fmt("message car %d radio %s voice %d text %s", a.car, p.result.c_str(), (int)clips.size(), a.text.c_str()));
+            if (!clips.empty() && (p.result == "bad_audio" || p.result == "off")) { // the text always gets there
+                p = io_.radio(a.car, a.text, {});
+                log(fmt("message car %d radio %s voice 0 text %s", a.car, p.result.c_str(), a.text.c_str()));
+            }
+            if (p.result == "ok") spoken_.push_back(p.id);
             break;
         }
         case Act::retire: {
@@ -563,8 +691,15 @@ void Game::carry(const std::vector<Action> &acts)
             }
             break;
         }
+        case Act::row_value: {
+            io_.row_value(a.row, a.value);
+            if (texts_ && a.value < (int)texts_->rows[(int)a.row].size()) io_.row_text(a.row, texts_->rows[(int)a.row][a.value]);
+            rows_.force(a.row, a.value);
+            log(fmt("row reset %s", row_name(a.row)));
+            break;
+        }
         case Act::rival_notice:
-            rival_notice(a.car, a.text);
+            rival_notice(a.car, a.text, a.title, a.right);
             break;
         }
     }
@@ -578,15 +713,18 @@ void Game::watch_view()
     const int c = player_, t = player_tick_;
     if (v.fault && v.stage > 0) {
         if (!p.fault)
-            log(fmt("fault %s car %d stage %d/%d tick %d name %s", p.name == v.name ? "reopen" : "start", c, v.stage,
+            log(fmt("fault %s car %d stage %d/%d tick %d name %s", p.name == v.name && !p.warning ? "reopen" : "start", c, v.stage,
                     v.stages, t, v.name.c_str()));
         else if (p.name != v.name)
             log(fmt("fault start car %d stage %d/%d tick %d name %s", c, v.stage, v.stages, t, v.name.c_str()));
         else if (p.stage != v.stage)
             log(fmt("fault stage car %d stage %d/%d tick %d name %s", c, v.stage, v.stages, t, v.name.c_str()));
+    } else if (v.warning) {
+        if (!p.warning || p.name != v.name) log(fmt("fault warn car %d tick %d name %s", c, t, v.name.c_str()));
+        if (v.holding && !(p.warning && p.holding)) log(fmt("fault hold car %d tick %d name %s", c, t, v.name.c_str()));
     } else {
         if (p.fault && !v.name.empty()) log(fmt("fault fix car %d tick %d name %s", c, t, v.name.c_str()));
-        if (v.safe && !p.safe) log(fmt("fault safe car %d tick %d name %s", c, t, v.name.c_str()));
+        if (v.safe && !p.safe) log(fmt("fault %s car %d tick %d name %s", v.avoided ? "avoided" : "safe", c, t, v.name.c_str()));
         if (!p.name.empty() && v.name.empty()) log(fmt("fault clear car %d tick %d", c, t));
     }
     if (v.fault != p.fault || v.stage != p.stage || v.stages != p.stages || v.safe != p.safe || v.name != p.name)
@@ -595,43 +733,55 @@ void Game::watch_view()
     view_ = v;
 }
 
-void Game::rival_notice(int car, const std::string &text)
+void Game::rival_notice(int car, const std::string &text, const std::string &title, const std::string &right)
 {
     if (!engine_ || text.empty()) return;
     log(fmt("rival car %d text %s", car, text.c_str()));
-    notice_ = text;
+    notice_ = title;
+    notice_right_ = right;
     notice_at_ = clock_;
-    watch_widget();
+    watch_screen();
 }
 
-WidgetModel Game::widget() const
+// Feeds the screen and logs what it shows when that changes.
+void Game::watch_screen()
 {
-    WidgetInput in;
+    ScreenInput in;
     in.mode = !started_ ? WidgetMode::none : engine_ ? WidgetMode::on : WidgetMode::off;
     in.off_reason = off_;
     in.reduced = reduced_;
-    in.notice = notice_;
-    in.notice_at = notice_at_;
+    in.always = always_;
+    in.view = view_;
+    in.quick = quick_.view(clock_);
+    in.quiet = spec_.kind == Kind::practice;
+    in.note = note_;
+    in.note_at = note_at_;
+    in.rival_title = notice_;
+    in.rival_right = notice_right_;
+    in.rival_at = notice_at_;
     in.now = clock_;
-    return model(view_, in);
-}
-
-// The widget's notice line, logged when it changes (the fault, off and reduced lines are logged where they happen).
-void Game::watch_widget()
-{
-    const std::string rival = widget().rival;
-    if (rival == shown_rival_) return;
-    if (rival.empty()) log("widget rival off");
-    else log(fmt("widget rival on text %s", rival.c_str()));
-    shown_rival_ = rival;
+    screen_.update(in);
+    const ScreenModel &m = screen_.model();
+    const std::string line = m.form == Form::none ? "screen none"
+                                                  : fmt("screen %s tint %s title %s right %s", form_name(m.form),
+                                                        tint_name(m.tint), m.title.c_str(), dash(m.right));
+    if (line == shown_ || (shown_.empty() && m.form == Form::none)) return;
+    log(line);
+    shown_ = line;
 }
 
 void Game::end(const char *why)
 {
     if (engine_) {
         carry(engine_->finish());
+    }
+    if (engine_ && spec_.kind != Kind::practice) { // practice leaves nothing to tell or to remember
         const Debrief &d = engine_->debrief();
         log(fmt("debrief score %d faults %d touches %d", d.score, (int)d.items.size(), d.unrelated_touches));
+        const Saved before = saved_;
+        next_saved(saved_, {spec_.kind, // on its last lap: the counter says laps - 1 there, and laps at the finish
+                              spec_.laps > 0 && player_lap_ >= std::max(1, spec_.laps - 1), d.intro, (int)d.items.size()});
+        saved_changed_ |= saved_ != before;
         if (std::string_view(why) == "end") debrief_ = d; // a restart or a new start is not the end of the session
     }
     // the backstop: nothing the engine forgot stays on the car
@@ -647,7 +797,12 @@ void Game::end(const char *why)
     }
     holds_.clear();
     late_.clear();
-    if (!shown_rival_.empty()) log("widget rival off"); // the notice goes with the session: on/off lines pair up
+    close_quick();
+    practice_.reset();
+    note_at_ = -1;
+    screen_.reset(); // the screen goes with the session
+    if (!shown_.empty() && shown_ != "screen none") log("screen none");
+    shown_.clear();
     if (started_ || engine_)
         log(fmt("session end reason %s layers_left %d holds_left %d", why, (int)layers_left, (int)holds_left));
     engine_.reset();
@@ -662,7 +817,6 @@ void Game::end(const char *why)
     off_.clear();
     notice_.clear();
     notice_at_ = -1;
-    shown_rival_.clear();
 }
 
 } // namespace sw

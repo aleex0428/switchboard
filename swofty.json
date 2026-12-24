@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "alexs.switchboard",
   "name": "SWITCHBOARD",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "Alex Sánchez",
-  "description": "Technical faults for every era of F1: your car and the rivals' cars develop period-correct problems (brakes, ERS, ECU, cooling, aero devices) and you fix them from a dedicated MFD page, with an engineer on the radio and a steering-wheel screen widget.",
+  "description": "Technical faults for every era of F1: your car and the rivals' cars develop period-correct problems (brakes, ERS, ECU, cooling, aero devices). Fix them from the MFD or with one button, with an engineer on the radio (AI voice) and a small card on your HUD.",
   "license": "MIT",
   "repository": "https://github.com/aleex0428/switchboard",
   "icon": "icon.png",
@@ -14,7 +14,7 @@
   "category": "gameplay",
   "compat": {
     "game": "f1_25",
-    "launcher": ">=1.10.128",
+    "launcher": ">=1.13.18",
     "platforms": [
       "steam"
     ]
@@ -73,6 +73,93 @@
       ],
       "default": "normal",
       "binds": "native"
+    },
+    {
+      "id": "quick_button",
+      "type": "keybind",
+      "label": "Quick fix button",
+      "description": "Fix a fault without the MFD. First press: the options. Each press marks the next one; stop pressing and it applies. The game still gets the button, so pick one it does not use.",
+      "default": "none",
+      "binds": "native",
+      "in_session": true
+    },
+    {
+      "id": "quick_wheel",
+      "type": "toggle",
+      "label": "Quick fix on a wheel",
+      "description": "Use a button of your steering wheel for the quick fix. Set it with the next option.",
+      "default": false,
+      "binds": "native",
+      "in_session": true
+    },
+    {
+      "id": "set_wheel",
+      "type": "action",
+      "label": "Set wheel button",
+      "description": "Then hold the wheel button you want for a second. The d-pad of a wheel does not count.",
+      "binds": "native",
+      "in_session": true,
+      "visible_when": { "option": "quick_wheel", "equals": true }
+    },
+    {
+      "id": "practice_fault",
+      "type": "choice",
+      "label": "Practice fault",
+      "description": "The fault to learn in free practice, with no score and no consequences. Start it with the next option.",
+      "values": [
+        { "value": "random", "label": "Random" },
+        { "value": "aero_stuck_x", "label": "Aero stuck open" },
+        { "value": "aero_stuck_z", "label": "Aero stuck shut" },
+        { "value": "battery_temp", "label": "Battery temp" },
+        { "value": "bbw", "label": "BBW fault" },
+        { "value": "brake_temp", "label": "Brake temp" },
+        { "value": "drs_open", "label": "DRS stuck open" },
+        { "value": "drs_closed", "label": "DRS stuck shut" },
+        { "value": "engine_overheat", "label": "Engine temp" },
+        { "value": "fduct", "label": "F-duct leak" },
+        { "value": "front_flap", "label": "Front flap" },
+        { "value": "fuel_flow", "label": "Fuel flow" },
+        { "value": "fuel_pressure", "label": "Fuel pressure" },
+        { "value": "hydraulics", "label": "Hydraulics" },
+        { "value": "kers_control", "label": "KERS control" },
+        { "value": "kers_fail", "label": "KERS failure" },
+        { "value": "kers_temp", "label": "KERS temp" },
+        { "value": "mguh", "label": "MGU-H fault" },
+        { "value": "mguk_fail", "label": "MGU-K failure" },
+        { "value": "mguk_temp", "label": "MGU-K temp" },
+        { "value": "porpoising", "label": "Porpoising" },
+        { "value": "refuel_valve", "label": "Refuel valve" },
+        { "value": "sensor_drift", "label": "Sensor drift" }
+      ],
+      "default": "random",
+      "binds": "native",
+      "in_session": true
+    },
+    {
+      "id": "practice_start",
+      "type": "action",
+      "label": "Start practice fault",
+      "description": "In free practice only: the fault comes a few seconds after you are back on track. Press it again for another one.",
+      "binds": "native",
+      "in_session": true
+    },
+    {
+      "id": "voice",
+      "type": "toggle",
+      "label": "Engineer voice",
+      "description": "The engineer says his messages (an AI voice, in English). Turn it off if you use another engineer add-on: the text stays.",
+      "default": true,
+      "binds": "native",
+      "in_session": true
+    },
+    {
+      "id": "always_show",
+      "type": "toggle",
+      "label": "Always show the screen",
+      "description": "Off: the screen only appears when something happens. On: it stays, small, while all is well too.",
+      "default": false,
+      "binds": "native",
+      "in_session": true
     },
     {
       "id": "rival_failures",
@@ -194,6 +281,8 @@
         "dll": "native/switchboard.dll",
         "files": [
           "data/",
+          "audio/",
+          "LICENSE-KOKORO",
           "native/include/LICENSE-SDK"
         ]
       }

@@ -108,6 +108,16 @@ typedef struct SwoftyAssets {
 #define SWOFTY_EVENT_TELEMETRY_OVERTAKE "telemetry.overtake"
 #define SWOFTY_EVENT_TELEMETRY_COLLISION "telemetry.collision"
 #define SWOFTY_EVENT_TELEMETRY_RETIREMENT "telemetry.retirement"
+#define SWOFTY_EVENT_ADDON_ACTION "addon.action"
+
+// SWOFTY_EVENT_ADDON_ACTION: ev->data is borrowed until this callback returns.
+// Only listeners in the addon that owns the selected button receive the event.
+typedef struct SwoftyAddonAction {
+    uint32_t size;
+    const char *addon_id;
+    const char *action_id;
+    uint32_t in_session; // 1 for the pause menu, 0 for ADDON SETTINGS
+} SwoftyAddonAction;
 
 typedef struct SwoftyEvent {
     const char *name;
@@ -135,8 +145,9 @@ typedef void (*SwoftyPaintFn)(SwoftyPaint *paint, void *user);
    ui_scale() exist when it returns 3 or more. A text style and an input snapshot are read and written
    up to their size field, so later fields can be added. The v4 entry after focus() exists when it returns 4 or
    more, and the v5 entries after load_image_rgba() and SwoftyTextStyle.font_id when it returns 5 or more. From 6 the
-   core fills SwoftyInput's joy_* fields and gives mouse buttons to every addon while nobody holds focus. */
-#define SWOFTY_OVERLAY_VERSION 6
+   core fills SwoftyInput's joy_* fields and gives mouse buttons to every addon while nobody holds focus. The v7 entry
+   after polygon_concave() exists when it returns 7 or more. */
+#define SWOFTY_OVERLAY_VERSION 7
 
 enum {
     SWOFTY_TEXT_LEFT = 0x00,
@@ -161,6 +172,8 @@ enum {
     SWOFTY_MOUSE_LEFT = 1,
     SWOFTY_MOUSE_RIGHT = 2,
     SWOFTY_MOUSE_MIDDLE = 4,
+    SWOFTY_MOUSE_X1 = 8,
+    SWOFTY_MOUSE_X2 = 16,
 };
 
 /* Gamepad buttons in SwoftyInput.pad_buttons / pad_pressed: the XInput XINPUT_GAMEPAD_* bits. */
@@ -274,6 +287,9 @@ typedef struct SwoftyOverlay {
     int (*load_font)(const char *id, const char *file);
     int (*load_font_memory)(const char *id, const void *bytes, uint32_t size);
     void (*polygon_concave)(SwoftyPaint *paint, const float *xy, uint32_t count, uint32_t rgba);
+    /* v7: with on, the calling addon, which must hold focus, asks for the game to read controllers as untouched until
+       its focus ends. Never while the car can be driven. SWOFTY_ASSET_INVALID when it does not hold focus. */
+    int (*hold_pads)(int on);
 } SwoftyOverlay;
 
 #define SWOFTY_TELEMETRY_VERSION 2
@@ -769,6 +785,25 @@ typedef struct SwoftyAddons {
     uint32_t version;
     int (*on)(const char *id);
 } SwoftyAddons;
+
+/* Optional read-only previews for ADDON SETTINGS and the pause menu. Versioned separately from SwoftyApi.
+   The plugin polls request from its tick with out->size set. 1 means a graph on its own page needs data.
+   Publish copies samples synchronously and returns 1 on acceptance. No memory is shared across frames. */
+#define SWOFTY_SETTING_GRAPHS_VERSION 1
+#define SWOFTY_SETTING_GRAPH_POINTS 65
+typedef struct SwoftySettingGraphRequest {
+    uint32_t size;
+    uint32_t milliseconds; /* 1: span is 0..60000 ms. 0: supply a span of 100 percent. */
+    uint64_t ticket;
+    char id[41];
+} SwoftySettingGraphRequest;
+
+typedef struct SwoftySettingGraphs {
+    uint32_t size;
+    uint32_t version;
+    int (*request)(SwoftySettingGraphRequest *out);
+    int (*publish)(uint64_t ticket, uint32_t span, const float *samples, uint32_t count);
+} SwoftySettingGraphs;
 
 /* The game's own voice lines (swofty/systems/speech.hpp), read through the SwoftyCoreSpeech export, so an addon built
    against this header also loads on an older core (the export is missing there and every call answers
@@ -1509,14 +1544,19 @@ typedef struct SwoftyCareerSaves {
    lap adds and fastest_lap_limit the lowest finishing position that earns it (10), both 0 when the system has no
    fastest lap point. source is SWOFTY_POINTS_FROM_GAME for one of the game's own presets (preset is its index in the
    game's list, -1 when it is not known) and SWOFTY_POINTS_FROM_BOX for the preset a box's rules.points (session.points)
-   added (box holds the points rule's id). The table is that of the race; the sprint's is the sprint weekend's. */
-#define SWOFTY_STANDINGS_VERSION 2
+   added (box holds the points rule's id). The table is that of the race; the sprint's is the sprint weekend's.
+   Table version 3 adds driver_kind to SwoftyStandingsRow, in what was padding: the game's driver table the driver is in,
+   plus one. SWOFTY_STANDINGS_KIND_DATABASE is a driver of the game database; a higher value is a driver the game made at
+   runtime, who can have the same stat id as a database driver. A driver is (driver, driver_kind). A core with an older
+   table, and every constructors row, gives SWOFTY_STANDINGS_KIND_UNKNOWN. */
+#define SWOFTY_STANDINGS_VERSION 3
 #define SWOFTY_STANDINGS_MAX_ROUNDS 32
 #define SWOFTY_POINTS_MAX_PLACES 32
 #define SWOFTY_POINTS_BOX_MAX 64
 enum { SWOFTY_POINTS_FROM_GAME = 1, SWOFTY_POINTS_FROM_BOX = 2 };
 #define SWOFTY_STANDINGS_NONE 0xffffffffu
 enum { SWOFTY_STANDINGS_PLAYER = 1 };
+enum { SWOFTY_STANDINGS_KIND_UNKNOWN = 0, SWOFTY_STANDINGS_KIND_DATABASE = 1 };
 enum { SWOFTY_STANDINGS_COMPLETE = 1 };
 
 typedef struct SwoftyStandingsSeason {
@@ -1543,7 +1583,8 @@ typedef struct SwoftyStandingsRow {
     int32_t podiums;
     uint8_t race_number;
     uint8_t flags;
-    uint8_t pad[2];
+    uint8_t driver_kind; /* version 3 */
+    uint8_t pad[1];
     int32_t round_points[SWOFTY_STANDINGS_MAX_ROUNDS];
     uint32_t reserved[1];
 } SwoftyStandingsRow;
@@ -3087,7 +3128,7 @@ typedef struct SwoftyLapHost {
 #define SWOFTY_LAP_MOTION_SLIP 32u
 #define SWOFTY_LAP_MOTION_DRS 64u
 
-/* Session host, from the core export SwoftyCoreSessionHost; not a SwoftyApi field. Table version 2. It serves
+/* Session host, from the core export SwoftyCoreSessionHost; not a SwoftyApi field. Table version 3. It serves
    one plugin that sets up an online session from outside the menus; each listener has one slot and a later call
    replaces it. root: the game's swofty folder, with a trailing backslash. on_ready: fn runs once the core's
    runtime setup is done, at once when it already is; the game's code is readable from then on. on_flow: every
@@ -3114,11 +3155,17 @@ typedef struct SwoftyLapHost {
    career's addon data (SwoftyCareerSaves data_set or data_import) there. room_terms: the room's terms as JSON,
    {"code": "<room code>", "addons": [{"id", ...}] or {"set": [...]} or null}, each key optional and kept until a later
    call names it; addons is the room career's addon set, which both games run. 1 when taken, 0 with the reason in why
-   (also outside a room). */
-#define SWOFTY_SESSION_HOST_VERSION 2
+   (also outside a room).
+   Version 3: on_track_missing: fn runs on the game's thread each time the session's season document names a track id
+   this game has no track for, with that id and the championship event's index. fn returns 1 when it ends the join: the
+   game then goes on with an empty record and the first track in its place until the session is left. It must leave from
+   another call, not from fn. On 0, or with no fn, an id past the end of the tracks goes on the same way with nobody
+   ending the join, and an id between them is left to the game, which faults. */
+#define SWOFTY_SESSION_HOST_VERSION 3
 typedef int (*SwoftySessionSetupFn)(void *user, char *why, size_t cap);
 typedef int (*SwoftySessionSignalFn)(void *user);
 typedef void (*SwoftySessionRestoreFn)(const char *career, const char *shared_id, void *user);
+typedef int (*SwoftySessionTrackFn)(uint32_t track, uint32_t event, void *user);
 typedef struct SwoftySessionHost {
     uint32_t size;
     uint32_t version;
@@ -3142,6 +3189,7 @@ typedef struct SwoftySessionHost {
     int (*online_career)(const char *shared_id, int role, char *why, size_t cap);
     void (*on_career_restore)(SwoftySessionRestoreFn fn, void *user);
     int (*room_terms)(const char *json, char *why, size_t cap);
+    void (*on_track_missing)(SwoftySessionTrackFn fn, void *user);
 } SwoftySessionHost;
 
 typedef int (*SwoftyCoreAttachFn)(SwoftyApi *api);
@@ -3171,6 +3219,7 @@ typedef uint32_t (*SwoftyCoreLangVersionFn)(void);
 typedef const SwoftyUi *(*SwoftyCoreUiFn)(void);
 typedef const SwoftyRadio *(*SwoftyCoreRadioFn)(void);
 typedef const SwoftyAddons *(*SwoftyCoreAddonsFn)(void);
+typedef const SwoftySettingGraphs *(*SwoftyCoreSettingGraphsFn)(uint32_t version);
 typedef const SwoftySpeech *(*SwoftyCoreSpeechFn)(void);
 typedef const SwoftyMfd *(*SwoftyCoreMfdFn)(void);
 typedef const SwoftyVoice *(*SwoftyCoreVoiceFn)(void);
@@ -3212,6 +3261,7 @@ SWOFTY_EXPORT uint32_t SwoftyCoreLangVersion(void);
 SWOFTY_EXPORT const SwoftyUi *SwoftyCoreUi(void);
 SWOFTY_EXPORT const SwoftyRadio *SwoftyCoreRadio(void);
 SWOFTY_EXPORT const SwoftyAddons *SwoftyCoreAddons(void);
+SWOFTY_EXPORT const SwoftySettingGraphs *SwoftyCoreSettingGraphs(uint32_t version);
 SWOFTY_EXPORT const SwoftySpeech *SwoftyCoreSpeech(void);
 SWOFTY_EXPORT const SwoftyMfd *SwoftyCoreMfd(void);
 SWOFTY_EXPORT const SwoftyMyTeam *SwoftyCoreMyTeam(void);

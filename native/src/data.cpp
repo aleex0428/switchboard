@@ -15,7 +15,8 @@ namespace {
 constexpr const char *kRowNames[row_count] = {"status", "strat", "brake", "energy", "ecu", "cooling", "aero", "ask"};
 constexpr int kRowValues[row_count] = {1, 8, 4, 4, 4, 4, 4, 1}; // the manifest's hud.mfd_rows
 constexpr size_t kMaxValue = 16;                                  // an MFD value (set_text) and a fault's name
-constexpr size_t kMaxMessage = 80;                                // hints and engineer messages (widget and radio)
+constexpr size_t kMaxMessage = 60; // what the engineer says at once: short, the game's radio can cut it
+constexpr int kMaxTitle = 18, kMaxTag = 10, kMaxBrief = 34; // what fits the screen's card and pill
 
 struct SysName {
     Sys sys;
@@ -198,21 +199,25 @@ bool parse_era(const json::Value &v, EraData &out, Ctx &c)
 
 bool parse_stage(const json::Value &v, Stage &out, Ctx &c)
 {
-    if (!known_keys(v, {"after", "effects", "retire", "message"}, c)) return false;
+    if (!known_keys(v, {"after", "effects", "retire", "message", "short"}, c)) return false;
     if (!get_int(v, "after", 0, 50, true, out.after, c)) return false;
     if (!get_effects(v, "effects", out.effects, c)) return false;
     if (!get_bool(v, "retire", out.retire, c)) return false;
     if (v.find("message") && !get_text(v, "message", kMaxMessage, false, out.message, c)) return false;
+    if (!get_text(v, "short", kMaxBrief, true, out.brief, c)) return false;
     return true;
 }
 
 bool parse_fault(const json::Value &v, Fault &out, Ctx &c)
 {
-    if (!known_keys(v, {"id", "name", "row", "eras", "needs", "weight", "rival_pace", "stages", "fix_value", "fix_cost",
-                        "safe_after", "sequel", "pit_reset", "dsq_if_ignored", "hints", "fixed_msg", "safe_msg"},
+    if (!known_keys(v, {"id", "name", "title", "tag", "hint_short", "row", "eras", "needs", "weight", "rival_pace", "stages", "warning", "fix_value", "fix_cost",
+                        "safe_after", "sequel", "pit_reset", "dsq_if_ignored", "intro", "hints", "fixed_msg", "safe_msg"},
                     c))
         return false;
     if (!get_text(v, "name", kMaxValue, true, out.name, c)) return false;
+    if (!get_text(v, "title", kMaxTitle, true, out.title, c)) return false;
+    if (!get_text(v, "tag", kMaxTag, true, out.tag, c)) return false;
+    if (!get_text(v, "hint_short", kMaxBrief, true, out.hint_short, c)) return false;
 
     std::string row;
     if (!get_text(v, "row", 16, true, row, c)) return false;
@@ -256,12 +261,21 @@ bool parse_fault(const json::Value &v, Fault &out, Ctx &c)
         out.stages.push_back(std::move(st));
     }
 
+    if (const json::Value *w = v.find("warning")) {
+        Warning out_w;
+        Ctx wc;
+        if (!w->is_object() || !known_keys(*w, {"after", "message", "short"}, wc) || !get_int(*w, "after", 1, 10, true, out_w.after, wc) ||
+            !get_text(*w, "message", kMaxMessage, true, out_w.message, wc) || !get_text(*w, "short", kMaxBrief, true, out_w.brief, wc))
+            return c.fail("warning: " + (wc.problem.empty() ? "not an object" : wc.problem));
+        out.warning = std::move(out_w);
+    }
     if (!get_int(v, "fix_value", 1, kRowValues[(int)out.row] - 1, true, out.fix_value, c)) return false;
     if (!get_effects(v, "fix_cost", out.fix_cost, c)) return false;
     if (!get_int(v, "safe_after", 0, 20, true, out.safe_after, c)) return false;
     if (!get_effects(v, "sequel", out.sequel, c)) return false;
     if (!get_bool(v, "pit_reset", out.pit_reset, c)) return false;
     if (!get_bool(v, "dsq_if_ignored", out.dsq_if_ignored, c)) return false;
+    if (!get_bool(v, "intro", out.intro, c)) return false;
 
     const json::Value *hints = v.find("hints");
     if (!hints) return c.fail("missing hints");
@@ -418,6 +432,33 @@ const char *row_name(Row r)
 {
     const int i = static_cast<int>(r);
     return i >= 0 && i < row_count ? kRowNames[i] : "";
+}
+
+const char *row_label(Row r)
+{
+    static constexpr const char *kLabels[row_count] = {"Status", "Strategy", "Brakes", "Energy",
+                                                       "ECU",    "Cooling",  "Aero",   "Ask engineer"};
+    const int i = static_cast<int>(r);
+    return i >= 0 && i < row_count ? kLabels[i] : "";
+}
+
+std::string value_label(std::string_view mfd_text)
+{
+    static const std::set<std::string_view> keep{"DRS", "KERS", "MAP", "ECU"};
+    std::string out;
+    for (size_t i = 0; i < mfd_text.size();) {
+        size_t end = mfd_text.find(' ', i);
+        if (end == std::string_view::npos) end = mfd_text.size();
+        const std::string_view word = mfd_text.substr(i, end - i);
+        for (size_t k = 0; k < word.size(); ++k) {
+            const char ch = word[k];
+            const bool capital = keep.count(word) || (i == 0 && k == 0);
+            out += !capital && ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch;
+        }
+        if (end < mfd_text.size()) out += ' ';
+        i = end + 1;
+    }
+    return out;
 }
 
 bool row_from_name(std::string_view name, Row &out)

@@ -4,6 +4,9 @@
     {
       "id": "aero_stuck_x",
       "name": "AERO STUCK X",
+      "title": "Aero stuck open",
+      "tag": "Aero",
+      "hint_short": "Loose on braking: lock the wings",
       "row": "aero",
       "eras": ["active_2026"],
       "needs": ["active_aero"],
@@ -16,7 +19,8 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.9},
             {"field": "brakes.bias", "op": "x", "value": 0.96}
           ],
-          "message": "The wings stay in straight mode into the corners."
+          "message": "The wings stay open into the corners.",
+          "short": "Wings open into the corners"
         },
         {
           "after": 2,
@@ -24,7 +28,8 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.87},
             {"field": "brakes.bias", "op": "x", "value": 0.94}
           ],
-          "message": "Active aero still open on entry, the rear is loose."
+          "message": "Aero is still open on entry, the rear is loose.",
+          "short": "Rear loose on corner entry"
         },
         {
           "after": 2,
@@ -32,20 +37,24 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.85},
             {"field": "brakes.bias", "op": "x", "value": 0.92}
           ],
-          "message": "The aero actuators are stuck open, braking is critical.",
+          "message": "The aero is stuck open, braking is critical.",
+          "short": "Stuck open, braking critical",
           "retire": true
         }
       ],
       "fix_value": 1,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
       "safe_after": 3,
-      "hints": ["AERO DEVICE -> Z-MODE LOCKED", "The wings do not close for the corners, the car is loose on braking.", "AERO DEVICE"],
-      "fixed_msg": "Z-mode locked, the wings stay closed. Slower on the straights.",
-      "safe_msg": "Actuators are fine. You can go back to AERO NORMAL."
+      "hints": ["Set aero to Z mode locked.", "The wings do not close for the corners. Lock them.", "Something is wrong. Look at the aero."],
+      "fixed_msg": "Z mode is locked. Slower on the straights.",
+      "safe_msg": "The actuators are fine. Aero back to normal."
     },
     {
       "id": "aero_stuck_z",
       "name": "AERO STUCK Z",
+      "title": "Aero stuck shut",
+      "tag": "Aero",
+      "hint_short": "No top speed: reset the aero",
       "row": "aero",
       "eras": ["active_2026"],
       "needs": ["active_aero"],
@@ -55,30 +64,37 @@
         {
           "after": 0,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
-          "message": "The wings are not opening on the straights."
+          "message": "The wings are not opening on the straights.",
+          "short": "Wings shut on the straights"
         },
         {
           "after": 2,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
-          "message": "Still no straight mode, we are losing top speed."
+          "message": "Still no straight mode, we are losing top speed.",
+          "short": "Still no straight mode"
         },
         {
           "after": 2,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.96}],
           "message": "The active aero controller has failed.",
+          "short": "Aero controller has failed",
           "retire": true
         }
       ],
       "fix_value": 2,
       "safe_after": 2,
       "pit_reset": true,
-      "hints": ["AERO DEVICE -> AERO RESET, or BOX for a reset", "Wings stay closed on the straights, we lose top speed. Reset the aero.", "AERO DEVICE"],
-      "fixed_msg": "Aero reset, straight mode works again.",
-      "safe_msg": "Active aero is fine. You can go back to AERO NORMAL."
+      "hints": ["Set aero to aero reset, or box for a reset.", "The wings stay shut on the straights. Reset the aero.", "Something is wrong. Look at the aero."],
+      "fixed_msg": "Aero is reset, straight mode works again.",
+      "safe_msg": "Active aero is fine. Aero back to normal."
     },
     {
       "id": "battery_temp",
       "name": "BATTERY TEMP",
+      "title": "Battery temp",
+      "tag": "Battery",
+      "hint_short": "Battery cooking: open the cooling",
+      "warning": { "after": 2, "message": "The battery is getting warm.", "short": "Battery getting warm" },
       "row": "cooling",
       "eras": ["active_2026"],
       "needs": ["ers"],
@@ -91,7 +107,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.7},
             {"field": "ers.harvest_scale", "op": "x", "value": 0.9}
           ],
-          "message": "Battery temperature is high, deployment is derated."
+          "message": "Battery temperature is high, less deployment.",
+          "short": "Battery hot, less deployment"
         },
         {
           "after": 2,
@@ -99,7 +116,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.5},
             {"field": "ers.harvest_scale", "op": "x", "value": 0.8}
           ],
-          "message": "Battery still heating up, we are losing deployment."
+          "message": "Battery is still heating up, we are losing deployment.",
+          "short": "Still heating, losing deployment"
         },
         {
           "after": 2,
@@ -107,7 +125,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.3},
             {"field": "ers.harvest_scale", "op": "x", "value": 0.7}
           ],
-          "message": "Battery cells are overheating badly."
+          "message": "The battery cells are overheating badly.",
+          "short": "Battery cells overheating"
         },
         {
           "after": 2,
@@ -116,20 +135,25 @@
             {"field": "ers.harvest_scale", "op": "x", "value": 0.5},
             {"field": "engine.power_scale", "op": "x", "value": 0.97}
           ],
-          "message": "Battery at critical temperature, the system is shutting down.",
+          "message": "Battery is critical, the system is shutting down.",
+          "short": "Battery is shutting down",
           "retire": true
         }
       ],
       "fix_value": 1,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.985}],
       "safe_after": 3,
-      "hints": ["COOLING -> MAX", "The battery is cooking. Open up the cooling.", "COOLING"],
-      "fixed_msg": "Cooling on MAX, battery temps coming down.",
-      "safe_msg": "Battery temps are fine. You can go back to COOLING NORMAL."
+      "hints": ["Set cooling to max.", "The battery is cooking. Open up the cooling.", "Something is wrong. Look at the cooling."],
+      "fixed_msg": "Cooling on max, battery temps are coming down.",
+      "safe_msg": "Battery temps are fine. Cooling back to normal."
     },
     {
       "id": "mguk_temp_2026",
       "name": "MGU-K TEMP",
+      "title": "MGU-K temp",
+      "tag": "MGU-K",
+      "hint_short": "MGU-K hot: stop deploying",
+      "warning": { "after": 2, "message": "The MGU-K is getting warm.", "short": "MGU-K getting warm" },
       "row": "energy",
       "eras": ["active_2026"],
       "needs": ["ers"],
@@ -142,7 +166,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.83},
             {"field": "ers.wear_rate_mguk", "op": "x", "value": 2}
           ],
-          "message": "MGU-K temperature is high, deployment is derated."
+          "message": "The MGU-K is hot, we have less deployment.",
+          "short": "MGU-K hot, less deployment"
         },
         {
           "after": 2,
@@ -150,7 +175,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.67},
             {"field": "ers.wear_rate_mguk", "op": "x", "value": 3}
           ],
-          "message": "MGU-K still hot, we are losing deployment."
+          "message": "MGU-K is still hot, we are losing deployment.",
+          "short": "Still hot, losing deployment"
         },
         {
           "after": 2,
@@ -158,7 +184,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.42},
             {"field": "ers.wear_rate_mguk", "op": "x", "value": 4}
           ],
-          "message": "MGU-K is overheating badly."
+          "message": "The MGU-K is overheating badly.",
+          "short": "MGU-K overheating badly"
         },
         {
           "after": 2,
@@ -167,20 +194,24 @@
             {"field": "ers.wear_rate_mguk", "op": "x", "value": 5},
             {"field": "engine.power_scale", "op": "x", "value": 0.96}
           ],
-          "message": "MGU-K at critical temperature, the system is shutting down.",
+          "message": "MGU-K is critical, it is shutting down.",
+          "short": "MGU-K is shutting down",
           "retire": true
         }
       ],
       "fix_value": 1,
       "fix_cost": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
       "safe_after": 3,
-      "hints": ["ENERGY -> HARVEST ONLY", "MGU-K temps high, stop deploying for a few laps.", "ENERGY"],
+      "hints": ["Set energy to harvest only.", "MGU-K is hot, stop deploying for a few laps.", "Something is wrong. Look at the energy."],
       "fixed_msg": "Harvest only, the MGU-K is cooling down.",
-      "safe_msg": "MGU-K temps are fine. You can go back to ENERGY NORMAL."
+      "safe_msg": "MGU-K temps are fine. Energy back to normal."
     },
     {
       "id": "mguk_fail_2026",
       "name": "MGU-K FAILURE",
+      "title": "MGU-K failure",
+      "tag": "MGU-K",
+      "hint_short": "Isolation warning: energy off",
       "row": "energy",
       "eras": ["active_2026"],
       "needs": ["ers"],
@@ -193,7 +224,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.75},
             {"field": "ers.harvest_scale", "op": "x", "value": 0.8}
           ],
-          "message": "MGU-K electrical fault, the phase current is unstable."
+          "message": "Electrical fault on the MGU-K.",
+          "short": "MGU-K current is unstable"
         },
         {
           "after": 1,
@@ -201,7 +233,8 @@
             {"field": "ers.max_deploy_power", "op": "x", "value": 0.5},
             {"field": "ers.harvest_scale", "op": "x", "value": 0.6}
           ],
-          "message": "MGU-K fault growing, isolation warning."
+          "message": "The fault is growing, isolation warning.",
+          "short": "Isolation warning on the car"
         },
         {
           "after": 2,
@@ -210,7 +243,8 @@
             {"field": "ers.harvest_scale", "op": "x", "value": 0.4},
             {"field": "engine.power_scale", "op": "x", "value": 0.97}
           ],
-          "message": "MGU-K isolation fault, risk of a shutdown."
+          "message": "Isolation fault, we may get a shutdown.",
+          "short": "Isolation fault, may shut down"
         },
         {
           "after": 2,
@@ -219,7 +253,8 @@
             {"field": "ers.harvest_scale", "op": "x", "value": 0},
             {"field": "engine.power_scale", "op": "x", "value": 0.93}
           ],
-          "message": "MGU-K has failed, the car is in safe mode.",
+          "message": "The MGU-K has failed, the car is in safe mode.",
+          "short": "MGU-K has failed",
           "retire": true
         }
       ],
@@ -227,9 +262,9 @@
       "fix_cost": [{"field": "ers.harvest_scale", "op": "x", "value": 0}],
       "safe_after": 2,
       "sequel": [{"field": "ers.max_deploy_power", "op": "s", "value": 0}],
-      "hints": ["ENERGY -> OFF", "MGU-K isolation warning, switch the energy system off.", "ENERGY"],
-      "fixed_msg": "MGU-K is off. No deploy until the end.",
-      "safe_msg": "System isolated. You can go back to ENERGY NORMAL, still no deploy."
+      "hints": ["Set energy to off.", "MGU-K isolation warning. Energy off.", "Something is wrong. Look at the energy."],
+      "fixed_msg": "The MGU-K is off. No deploy until the end.",
+      "safe_msg": "All isolated. Energy to normal, no deploy."
     }
   ]
 }

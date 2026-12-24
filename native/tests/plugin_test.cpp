@@ -17,11 +17,14 @@
 #include <windows.h>
 
 #include "../src/data.hpp"
+#include "../src/debrief.hpp"
+#include "../src/draw.hpp"
 #include "../src/engine.hpp"
 #include "../src/era.hpp"
 #include "../src/game.hpp"
+#include "../src/screen.hpp"
 #include "../src/trust.hpp"
-#include "../src/widget.hpp"
+#include "../src/voice.hpp"
 #include "swofty/json.hpp"
 
 namespace {
@@ -95,6 +98,10 @@ struct FakeIo : sw::GameIo {
     std::vector<std::string> pit; // "set c s"
     std::vector<int> dsq;
     std::vector<std::string> radios;
+    std::vector<std::vector<std::string>> clips; // of each radio call
+    std::vector<uint32_t> cancelled;
+    std::string radio_result = "ok"; // for a line with clips; without them it is ok
+    uint32_t radio_id = 0;
     std::vector<std::string> logs;
     std::string apply_result = "ok";
     int hold_late = 0;   // the next this many pit holds (seconds > 0) answer "late" and do not arm
@@ -159,9 +166,16 @@ struct FakeIo : sw::GameIo {
         dsq.push_back(car);
         return "ok";
     }
-    std::string radio(int, const std::string &t) override
+    sw::RadioPost radio(int, const std::string &t, const std::vector<std::string> &c) override
     {
         radios.push_back(t);
+        clips.push_back(c);
+        if (!c.empty() && radio_result != "ok") return {radio_result, 0};
+        return {"ok", ++radio_id};
+    }
+    std::string radio_cancel(uint32_t id) override
+    {
+        cancelled.push_back(id);
         return "ok";
     }
     void log(const std::string &line) override
@@ -254,6 +268,17 @@ void drive_lap(sw::Game &g, const sw::SessionInput &in, int lap)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+const std::string kMinus = "\xE2\x88\x92"; // −
+
+// What the Game's screen shows.
+bool shows(const sw::Game &g, sw::Form f, const std::string &title, const std::string &right)
+{
+    const sw::ScreenModel &m = g.screen();
+    const bool ok = m.form == f && m.title == title && m.right == right;
+    if (!ok) std::printf("  screen: %s \"%s\" \"%s\"\n", sw::form_name(m.form), m.title.c_str(), m.right.c_str());
+    return ok;
+}
+
 void debounce_tests()
 {
     sw::RowDebounce d;
@@ -304,7 +329,8 @@ void helper_tests()
 
     check(sw::kind_from_live_type(15) == sw::Kind::race && sw::kind_from_live_type(17) == sw::Kind::race);
     check(sw::kind_from_live_type(5) == sw::Kind::qualifying && sw::kind_from_live_type(13) == sw::Kind::qualifying);
-    check(sw::kind_from_live_type(1) == sw::Kind::other && sw::kind_from_live_type(18) == sw::Kind::other);
+    for (unsigned p = 1; p <= 4; ++p) check(sw::kind_from_live_type(p) == sw::Kind::practice);
+    check(sw::kind_from_live_type(18) == sw::Kind::other);
     check(sw::kind_from_live_type(0) == sw::Kind::other);
     check(sw::systems_text(0) == "none");
     check(sw::systems_text(sw::bit(sw::Sys::engine) | sw::bit(sw::Sys::ers)) == "engine+ers");
@@ -765,10 +791,10 @@ void race_tests(const sw::Data &d)
 sw::Data tiny_data(const sw::Data &real, bool pit_reset, bool dsq)
 {
     std::string fault =
-        R"({"id":"t_bbw","name":"T BBW","row":"brake","eras":["hybrid_2014"],"needs":["bbw"],"weight":1,)"
+        R"({"id":"t_bbw","name":"T BBW","title":"T BBW","tag":"BBW","hint_short":"Rear locking","row":"brake","eras":["hybrid_2014"],"needs":["bbw"],"weight":1,)"
         R"("rival_pace":0.5,"stages":[{"after":0,"effects":[{"field":"brakes.pressure","op":"x","value":0.9}],)"
-        R"("message":"m1"},{"after":6,"effects":[{"field":"brakes.pressure","op":"x","value":0.8}],"message":"m2"},)"
-        R"({"after":6,"effects":[{"field":"brakes.bias","op":"x","value":0.9}],"retire":true,"message":"m3"}],)"
+        R"("message":"m1","short":"s1"},{"after":6,"effects":[{"field":"brakes.pressure","op":"x","value":0.8}],"message":"m2","short":"s2"},)"
+        R"({"after":6,"effects":[{"field":"brakes.bias","op":"x","value":0.9}],"retire":true,"message":"m3","short":"s3"}],)"
         R"("fix_value":2,"fix_cost":[{"field":"brakes.pressure","op":"x","value":0.95}],"safe_after":3,)";
     if (pit_reset) fault += R"("pit_reset":true,)";
     if (dsq) fault += R"("dsq_if_ignored":true,)";
@@ -1116,16 +1142,26 @@ void retire_tests(const sw::Data &real)
     in.settings.frequency = sw::Freq::many;
     in.settings.retirements = true;
     in.settings.rivals = false; // the player's retirement alone (rival_tests has theirs)
-    in.start_time = seed_with_fault(d, in, "t_bbw");
-    check(in.start_time > 0);
-    if (!in.start_time) return;
+    // a fault with room for all its stages before the finish
+    for (int64_t s = 1; s <= 5000; ++s) {
+        in.start_time = s;
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        bool early = false;
+        if (g.engine())
+            for (const sw::Planned &p : g.engine()->planned()) early |= p.car == 0 && p.fault == "t_bbw" && p.start <= 10;
+        if (early) break;
+    }
     FakeIo io;
     sw::Game g(io);
     g.set_data(&d);
     g.open();
     g.start(in);
     g.race_started();
-    for (int lap = 1; lap <= 30; ++lap) drive_lap(g, in, lap);
+    for (int lap = 1; lap <= 29; ++lap) drive_lap(g, in, lap);
     check(io.dsq.size() == 1 && io.dsq[0] == 0);
     check(io.logged("retire car 0 result ok"));
     check(io.text[(int)Row::status] == "RETIRED" && io.tone[(int)Row::status] == sw::tone_red);
@@ -1173,7 +1209,7 @@ void mode_tests(const sw::Data &d)
         check(io.logged("session end reason multiplayer"));
         check(io.logged("multiplayer off role client") && io.logged("engine off reason multiplayer"));
         check(io.text[(int)Row::status] == "ONLINE OFF");
-        check(g.widget().title == "SWITCHBOARD OFF" && g.widget().message == "ONLINE SESSION");
+        check(shows(g, sw::Form::pill, "Switchboard", "Online: off"));
         check(io.logged("widget off multiplayer"));
         check(!g.debrief()); // not the session's end: no card
         const size_t hist = io.history.size();
@@ -1273,8 +1309,6 @@ void mode_tests(const sw::Data &d)
     }
 }
 
-// The widget (Task 5): Game -> model, its "widget ..." log lines (once per change), a synthetic rival notice, and the
-// slot record the paint callback reads.
 int count_logs(const FakeIo &io, std::string_view what)
 {
     int n = 0;
@@ -1283,12 +1317,12 @@ int count_logs(const FakeIo &io, std::string_view what)
     return n;
 }
 
-// No "widget ..." line is logged twice in a row with nothing between (log only on change).
-bool widget_lines_change(const FakeIo &io)
+// The lines that start with `what`: never two equal ones in a row (logged only on change).
+bool lines_change(const FakeIo &io, std::string_view what)
 {
     std::string last;
     for (const std::string &l : io.logs) {
-        if (l.rfind("widget ", 0) != 0) continue;
+        if (l.rfind(what, 0) != 0) continue;
         if (l == last) {
             std::printf("  repeated: %s\n", l.c_str());
             return false;
@@ -1298,47 +1332,66 @@ bool widget_lines_change(const FakeIo &io)
     return true;
 }
 
-void widget_tests(const sw::Data &d)
+// The screen (screen.cpp has its rules, screen_test its times): what the Game feeds it, and its "screen ..." lines.
+void screen_tests(const sw::Data &d)
 {
     sw::SessionInput in = race_input(5, 0);
     in.settings.frequency = sw::Freq::many;
     in.start_time = seed_with_fault(d, in);
     check(in.start_time > 0);
-    // no session, then a running race: idle until the fault, the fault's name and countdown, all gone at the end
+    // no session, then a race: ready, nothing, the fault with its laps, all gone at the end
     {
         FakeIo io;
         sw::Game g(io);
         g.set_data(&d);
-        check(!g.widget().visible);
+        check(shows(g, sw::Form::none, "", ""));
         g.open();
-        check(!g.widget().visible); // session.start, the cars not on track yet
+        check(shows(g, sw::Form::none, "", "")); // session.start, the cars not on track yet
         g.start(in);
+        check(shows(g, sw::Form::pill, "Switchboard", "Ready"));
         g.race_started();
-        sw::WidgetModel w = g.widget();
-        check(w.visible && w.title == "SYSTEMS OK" && w.leds[0] == sw::Led::green);
-        bool saw_fault = false;
+        for (int i = 0; i < 50; ++i) g.frame(0.1, {});
+        check(shows(g, sw::Form::none, "", ""));
+        check(io.logged("screen pill tint grey title Switchboard right Ready") && io.logged("screen none"));
+        bool saw = false;
         for (int lap = 1; lap <= 5; ++lap) {
             drive_lap(g, in, lap);
             const sw::EngineView v = g.engine() ? g.engine()->view() : sw::EngineView{};
-            w = g.widget();
-            if (v.fault && v.stage > 0) {
-                saw_fault = true;
-                check(w.title == sw::lcd_text(v.name));
-                check(w.leds[0] == (v.stage < v.stages ? sw::Led::amber : sw::Led::red));
-                check(v.left == 0 || w.right == std::to_string(v.left) + (v.left == 1 ? " LAP" : " LAPS"));
-            }
+            if (!v.fault || v.stage < 1) continue;
+            saw = true;
+            check(g.screen().form != sw::Form::none);
+            check(g.screen().title == (g.screen().form == sw::Form::card ? v.title : v.tag));
+            check(v.left == 0 || g.screen().right == std::to_string(v.left) + (v.left == 1 ? " lap" : " laps"));
         }
-        check(saw_fault);
-        check(io.logged("widget fault 1 stage 1/"));
-        check(widget_lines_change(io));
-        // more frames with nothing new: no more widget lines
-        const int before = count_logs(io, "widget ");
-        for (int i = 0; i < 20; ++i) g.frame(0.1, {});
-        check(count_logs(io, "widget ") == before);
+        check(saw);
+        check(io.logged("widget fault 1 stage 1/") && io.logged("screen card tint "));
+        check(lines_change(io, "screen ") && lines_change(io, "widget "));
+        const int before = count_logs(io, "screen ");
+        for (int i = 0; i < 3; ++i) g.frame(0, {}); // paused time: nothing new, no line
+        check(count_logs(io, "screen ") == before);
         g.end("end");
-        check(!g.widget().visible);
+        check(shows(g, sw::Form::none, "", ""));
+        g.open(); // the next session says it is ready again
+        g.start(in);
+        check(shows(g, sw::Form::pill, "Switchboard", "Ready"));
     }
-    // a synthetic rival notice: shown 6 s of session time with the blue LEDs, logged once on and once off
+    // Always show: the setting changes it live
+    {
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        for (int i = 0; i < 50; ++i) g.frame(0.1, {});
+        check(g.screen().form == sw::Form::none);
+        g.set_always(true);
+        g.frame(0.1, {});
+        check(shows(g, sw::Form::pill, "Switchboard", "OK"));
+        g.set_always(false);
+        g.frame(0.1, {});
+        check(g.screen().form == sw::Form::none);
+    }
+    // a rival's notice: 5 s of session time, once on and once off in the log
     {
         FakeIo io;
         sw::Game g(io);
@@ -1346,36 +1399,28 @@ void widget_tests(const sw::Data &d)
         g.open();
         g.start(in);
         g.race_started();
-        g.frame(1.0, {});
-        g.rival_notice(2, "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 s/lap");
-        sw::WidgetModel w = g.widget();
-        check(w.rival == "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP");
-        check(w.leds[8] == sw::Led::blue && w.leds[9] == sw::Led::blue);
-        check(io.logged("rival car 2 text ISSUE"));
-        check(count_logs(io, "widget rival on text ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP") == 1);
-        for (int i = 0; i < 59; ++i) g.frame(0.1, {}); // 5.9 s
-        check(!g.widget().rival.empty());
-        check(count_logs(io, "widget rival") == 1);
+        for (int i = 0; i < 50; ++i) g.frame(0.1, {});
+        g.rival_notice(2, "ISSUE", "VER issue", kMinus + "0.8 s");
+        check(shows(g, sw::Form::pill, "VER issue", kMinus + "0.8 s") && g.screen().icon == sw::Icon::rival);
+        check(io.logged("rival car 2 text ISSUE") && count_logs(io, "screen pill tint grey title VER issue right ") == 1);
+        for (int i = 0; i < 49; ++i) g.frame(0.1, {});
+        check(g.screen().title == "VER issue");
         for (int i = 0; i < 2; ++i) g.frame(0.1, {});
-        check(g.widget().rival.empty() && g.widget().leds[9] != sw::Led::blue);
-        check(count_logs(io, "widget rival off") == 1);
-        for (int i = 0; i < 20; ++i) g.frame(0.1, {});
-        check(count_logs(io, "widget rival") == 2);
-        // a second notice replaces the first and starts its own 6 s
-        g.rival_notice(1, "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K");
+        check(g.screen().form == sw::Form::none);
+        // a second one replaces the first and has its own 5 s
+        g.rival_notice(1, "RETIRED", "ALO out", "MGU-K");
         g.frame(3.0, {});
-        g.rival_notice(2, "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP");
+        g.rival_notice(2, "ISSUE", "VER issue", kMinus + "0.8 s");
         g.frame(4.0, {});
-        check(g.widget().rival == "ISSUE \xC2\xB7 VER \xC2\xB7 -0.8 S/LAP");
-        check(count_logs(io, "widget rival on text RETIRED") == 1);
-        check(widget_lines_change(io));
+        check(g.screen().title == "VER issue" && lines_change(io, "screen "));
         // the session ends: no notice in the next one
         g.end("end");
         g.open();
         g.start(in);
-        check(g.widget().rival.empty());
+        for (int i = 0; i < 50; ++i) g.frame(0.1, {});
+        check(g.screen().form == sw::Form::none);
     }
-    // the engine off: a room and no data say so, practice draws nothing
+    // the engine off: a room and no data say so for 6 s, practice draws nothing
     {
         FakeIo io;
         sw::Game g(io);
@@ -1384,15 +1429,15 @@ void widget_tests(const sw::Data &d)
         sw::SessionInput m = in;
         m.room = "host";
         g.start(m);
-        sw::WidgetModel w = g.widget();
-        check(w.visible && w.title == "SWITCHBOARD OFF" && w.message == "ONLINE SESSION");
-        check(io.logged("widget off multiplayer"));
-        g.rival_notice(1, "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K"); // off: not shown
-        check(g.widget().rival.empty());
+        check(shows(g, sw::Form::pill, "Switchboard", "Online: off") && io.logged("widget off multiplayer"));
+        g.rival_notice(1, "RETIRED", "ALO out", "MGU-K"); // off: not shown
+        check(g.screen().title == "Switchboard");
+        for (int i = 0; i < 61; ++i) g.frame(0.1, {});
+        check(g.screen().form == sw::Form::none);
         m.room.clear();
         m.kind = sw::Kind::other;
         g.start(m);
-        check(!g.widget().visible && io.logged("widget off practice"));
+        check(g.screen().form == sw::Form::none && io.logged("widget off practice"));
     }
     {
         FakeIo io;
@@ -1400,8 +1445,7 @@ void widget_tests(const sw::Data &d)
         g.set_data(nullptr);
         g.open();
         g.start(in);
-        check(g.widget().visible && g.widget().message == "DATA NOT LOADED");
-        check(io.logged("widget off no_data"));
+        check(shows(g, sw::Form::pill, "Switchboard", "No data") && io.logged("widget off no_data"));
     }
     // reduced mode
     {
@@ -1412,9 +1456,7 @@ void widget_tests(const sw::Data &d)
         sw::SessionInput m = in;
         m.cars_live = false;
         g.start(m);
-        check(g.widget().reduced && g.widget().visible);
-        check(sw::layout(g.widget(), sw::kCols, 0)[2].left == "REDUCED MODE");
-        check(count_logs(io, "widget reduced") == 1);
+        check(shows(g, sw::Form::pill, "Switchboard", "Limited") && count_logs(io, "widget reduced") == 1);
     }
 }
 
@@ -1470,11 +1512,12 @@ void rival_tests(const sw::Data &d)
                     kv.first.second.compare(kv.first.second.size() - 6, 6, "/rival") == 0 && kv.second.size() == 1 &&
                     kv.second[0].field == "engine.power_scale" && kv.second[0].op == 'x' && kv.second[0].value < 1)
                     pace = true;
-            if (g.widget().rival.rfind("ISSUE " + dot + " ", 0) == 0 && g.widget().leds[9] == sw::Led::blue) notice = true;
+            if (g.screen().icon == sw::Icon::rival && g.screen().title.find(" issue") != std::string::npos) notice = true;
         }
         check(pace && notice);
         check(io.logged("rival car ") && io.logged(" text ISSUE " + dot + " "));
-        check(io.logged("widget rival on text ISSUE " + dot + " "));
+        check(io.logged(" issue right " + kMinus));
+        check(io.logged(" out right "));
         check(io.logged(" text RETIRED " + dot + " "));
         check(!io.dsq.empty());
         check(std::set<int>(io.dsq.begin(), io.dsq.end()) == retiring && io.dsq.size() == retiring.size());
@@ -1522,207 +1565,662 @@ void rival_tests(const sw::Data &d)
     }
 }
 
-// Task 5 carry-over: a notice on screen when the session ends or restarts is logged off (on/off lines pair up).
+// A sign through the Game: its log lines, and the row the engine moves by itself.
+void sign_tests(const sw::Data &d)
+{
+    sw::SessionInput in = race_input(30, 0);
+    in.settings.frequency = sw::Freq::many;
+    in.settings.rivals = false;
+    in.start_time = seed_with_fault(d, in, "brake_temp");
+    check(in.start_time > 0);
+    if (!in.start_time) return;
+    auto until_sign = [&](sw::Game &g) {
+        for (int lap = 1; lap <= 30; ++lap) {
+            drive_lap(g, in, lap);
+            if (g.engine()->view().warning && g.engine()->view().name == "BRAKE TEMP") return lap;
+        }
+        return 0;
+    };
+    {
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        g.race_started();
+        const int lap = until_sign(g);
+        if (lap > 0) {
+            check(io.logged("fault warn car 0 tick " + std::to_string(lap) + " name BRAKE TEMP"));
+            check(g.screen().right == "Watch" && g.screen().edge);
+            g.mfd_row(Row::brake, 3, false);
+            for (int i = 0; i < 40; ++i) g.frame(0.05, {});
+            check(g.screen().right == "Holding" && io.logged("fault hold car 0"));
+            drive_lap(g, in, lap + 1);
+            drive_lap(g, in, lap + 2);
+            check(io.logged("fault avoided car 0") && !io.logged("fault start car 0") && g.screen().right == "Avoided");
+            g.mfd_row(Row::brake, 0, false);
+            for (int i = 0; i < 40; ++i) g.frame(0.05, {});
+            check(io.logged("fault clear car 0") && io.on.empty());
+            g.end("end");
+            const sw::DebriefCard c = sw::debrief_card(*g.debrief());
+            check(c.pages.size() == 2 && c.pages[0].right == "100/100" && c.pages[1].line == "Avoided" && c.pages[1].tint == sw::Tint::green);
+            check(g.saved().dry == 0);
+        }
+        check(lap > 0);
+    }
+    { // nothing done: "start", not "reopen"
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        g.race_started();
+        const int lap = until_sign(g);
+        drive_lap(g, in, lap + 1);
+        drive_lap(g, in, lap + 2);
+        check(io.logged("fault start car 0") && !io.logged("fault reopen"));
+        g.end("end");
+    }
+    { // a fault whose row was left on its fix: the row moves back to NORMAL with its text
+        const sw::Data t = tiny_data(d, false, false);
+        sw::SessionInput m = race_input(30, 0);
+        m.settings.frequency = sw::Freq::many;
+        m.start_time = seed_with_fault(t, m, "t_bbw");
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&t);
+        g.open();
+        g.start(m);
+        g.race_started();
+        g.mfd_row(Row::brake, 2, false);
+        io.value[(int)Row::brake] = 2;
+        for (int i = 0; i < 40; ++i) g.frame(0.05, {});
+        check(until_fault(g, io, m, 30) > 0);
+        check(io.value[(int)Row::brake] == 0 && io.text[(int)Row::brake] == sw::find_era(t, sb::Era::hybrid_2014)->rows[(int)Row::brake][0]);
+        check(io.logged("row reset brake"));
+        g.mfd_row(Row::brake, 2, false);
+        for (int i = 0; i < 40; ++i) g.frame(0.05, {});
+        check(io.on.count({0, "t_bbw/cost"}) == 1 && g.engine()->debrief().items[0].wrong == 0);
+        g.end("end");
+    }
+}
+
+// Practice through the Game: asked for, a few seconds later on track, and the car clean after it.
+void practice_tests(const sw::Data &d)
+{
+    sw::SessionInput in = race_input(0, 9);
+    in.kind = sw::Kind::practice;
+    auto wait = [](sw::Game &g, double s) {
+        for (double t = 0; t < s - 1e-9; t += 0.05) g.frame(0.05, {});
+    };
+    {
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.set_saved({}); // the first race is still to come
+        g.open();
+        g.start(in);
+        check(io.logged("session kind practice") && io.logged("engine on planned 0") && !io.logged("first race"));
+        for (int lap = 1; lap <= 3; ++lap) drive_lap(g, in, lap);
+        wait(g, 6);
+        check(io.history.empty() && g.screen().form == sw::Form::none);
+        g.practice("bbw");
+        check(io.logged("practice ask bbw"));
+        wait(g, 2.9);
+        check(io.on.empty());
+        wait(g, 0.2);
+        check(io.logged("practice start bbw name BBW FAULT") && io.on.count({0, "bbw/1"}) == 1);
+        check(g.screen().title == "Practice: BBW fault");
+        // one stage a lap; past saving; 10 s later the car is as it was
+        for (int lap = 4; lap <= 6; ++lap) drive_lap(g, in, lap);
+        check(g.engine()->view().no_fix && !io.on.empty() && io.dsq.empty() && io.hold.empty());
+        wait(g, 7); // drive_lap took 2 s of the 10 since its last stage
+        check(!io.on.empty());
+        wait(g, 1.2);
+        check(io.on.empty() && g.layers_on() == 0 && g.screen().form == sw::Form::none && io.logged("practice stop"));
+        // again, fixed from the quick fix and back to normal
+        g.practice("bbw");
+        wait(g, 3.1);
+        check(io.on.count({0, "bbw/1"}) == 1);
+        auto mark = [&](int value) {
+            for (int i = 0; i < 6; ++i) {
+                g.quick_tap();
+                wait(g, 0.1);
+                const sw::QuickView &q = g.screen().quick;
+                if (q.marked >= 0 && q.options[q.marked].row == Row::brake && q.options[q.marked].value == value) break;
+            }
+            wait(g, 1.6);
+        };
+        mark(1);
+        check(g.engine()->view().safe);
+        mark(0);
+        check(g.engine()->view().title.empty() && io.value[(int)Row::brake] == 0);
+        wait(g, 11);
+        check(io.on.empty());
+        // it leaves no trace: no debrief, nothing remembered, no radio about scores
+        g.end("end");
+        check(!g.debrief() && !g.saved_changed() && g.saved() == sw::Saved{} && !io.logged("debrief score"));
+        check(io.logged("layers_left 0 holds_left 0"));
+    }
+    { // back to the garage: the lap counter starts again, or stands still; the fault goes on, a stage each new lap
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        for (int lap = 0; lap <= 6; ++lap) drive_lap(g, in, lap);
+        g.practice("bbw");
+        drive_lap(g, in, 0); // the garage, before it comes
+        wait(g, 3.1);
+        check(io.on.count({0, "bbw/1"}) == 1 && g.restarts() == 0 && !io.logged("restart tick"));
+        drive_lap(g, in, 1);
+        check(g.engine()->view().stage == 2);
+        drive_lap(g, in, 1);
+        check(g.engine()->view().stage == 2);
+        drive_lap(g, in, 0);
+        check(g.engine()->view().stage == 3 && g.restarts() == 0);
+        g.end("end");
+        check(io.on.empty());
+    }
+    { // a system the car does not have, one asked twice (the last one wins), and the fuel flow never disqualifies
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in); // hybrid_2014
+        g.practice("kers_temp");
+        wait(g, 3.1);
+        check(shows(g, sw::Form::pill, "Switchboard", "No KERS") && io.on.empty() && io.logged("practice none kers_temp"));
+        g.practice("bbw");
+        g.frame(0.5, {});
+        g.practice("fuel_flow");
+        wait(g, 3.1);
+        check(g.engine()->view().name == "FUEL FLOW" && !io.logged("practice start bbw"));
+        for (int lap = 1; lap <= 8; ++lap) drive_lap(g, in, lap);
+        check(io.dsq.empty());
+        // the session ends, or starts again, with one on: the car is clean
+        g.practice("bbw");
+        wait(g, 3.1);
+        check(!io.on.empty());
+        g.end("restart");
+        check(io.on.empty() && io.logged("session end reason restart layers_left 0 holds_left 0"));
+        g.open();
+        g.start(in);
+        wait(g, 5);
+        check(io.on.empty() && g.screen().form == sw::Form::none);
+        g.practice("bbw");
+        g.end("end"); // before it came
+        g.open();
+        g.start(in);
+        wait(g, 5);
+        check(io.on.empty());
+    }
+    { // elsewhere: a race says where it works; a room, a time trial and no session, nothing
+        sw::SessionInput r = race_input(10, 1);
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.practice("bbw");
+        check(g.screen().form == sw::Form::none);
+        g.open();
+        g.start(r);
+        wait(g, 5);
+        g.practice("bbw");
+        wait(g, 0.1);
+        check(shows(g, sw::Form::pill, "Switchboard", "Practice only"));
+        wait(g, 4);
+        check(!io.logged("practice start"));
+        r.kind = sw::Kind::other;
+        g.start(r);
+        g.practice("bbw");
+        wait(g, 4);
+        check(g.screen().form == sw::Form::none && !io.logged("practice start"));
+        sw::SessionInput m = in;
+        m.room = "host";
+        g.start(m);
+        wait(g, 7);
+        g.practice("bbw");
+        wait(g, 4);
+        check(g.screen().form == sw::Form::none && io.on.empty());
+    }
+}
+
+// The voice through the Game: the clips of each line, never two waiting, and always the text.
+void voice_tests(const sw::Data &d)
+{
+    check(sw::clip_path("Set cooling to max.") == sw::clip_path("Set cooling to max.") && sw::clip_path("a") != sw::clip_path("b"));
+    check(sw::clip_path("a") == "audio/af63dc4c8601ec8c.wav"); // FNV-1a, 64 bits: tools/voz_sb.py has the same one
+    sw::SessionInput in = race_input(0, 9);
+    in.kind = sw::Kind::practice;
+    in.settings.hints = sw::Hints::engineer; // two parts: what happens, and what to do
+    auto wait = [](sw::Game &g, double s) {
+        for (double t = 0; t < s - 1e-9; t += 0.05) g.frame(0.05, {});
+    };
+    {
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        g.practice("bbw");
+        wait(g, 3.1);
+        check(io.radios.size() == 1 && io.clips[0].empty()); // the voice is off until told
+        g.set_voice(true);
+        drive_lap(g, in, 1);
+        drive_lap(g, in, 2);
+        check(io.radios.size() == 3 && io.clips.back().size() == 2);
+        std::string all;
+        for (const sw::Fault &f : d.faults)
+            if (f.id == "bbw") {
+                check(io.clips.back()[0] == sw::clip_path(f.stages[2].message) && io.clips.back()[1] == sw::clip_path(f.hint[0]));
+                check(io.radios.back() == f.stages[2].message + " " + f.hint[0]);
+            }
+        check(io.logged(" radio ok voice 2 text "));
+        // a new line takes the place of the ones before it that may still be waiting
+        check(io.cancelled == std::vector<uint32_t>{1, 2});
+        // lines of one moment do not cancel each other: fixed and safe at once, in practice
+        const size_t c = io.cancelled.size(), n = io.radios.size();
+        g.mfd_row(Row::brake, 1, false);
+        wait(g, 1.6);
+        check(io.radios.size() == n + 2 && io.cancelled.size() == c + 1);
+        // with the voice off again: only the text
+        g.set_voice(false);
+        g.mfd_row(Row::ask, 0, true);
+        check(io.clips.back().empty() && !io.radios.back().empty());
+        g.end("end");
+    }
+    for (const char *why : {"bad_audio", "off"}) { // the clips cannot be played: the text goes alone, at once
+        FakeIo io;
+        io.radio_result = why;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.set_voice(true);
+        g.open();
+        g.start(in);
+        g.practice("bbw");
+        wait(g, 3.1);
+        check(io.radios.size() == 2 && !io.clips[0].empty() && io.clips[1].empty() && io.radios[0] == io.radios[1]);
+        check(io.logged(std::string(" radio ") + why + " voice 2 text ") && io.logged(" radio ok voice 0 text "));
+    }
+    { // a rival's trouble is never said
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.set_voice(true);
+        g.open();
+        g.start(in);
+        g.rival_notice(2, "ISSUE", "VER issue", "x");
+        check(io.radios.empty());
+    }
+}
+
+// The first race's fault and the empty races through the Game: what it remembers, and when.
+void first_race_tests(const sw::Data &d)
+{
+    auto drive = [&](sw::Game &g, sw::SessionInput in, int to, const char *why) {
+        g.open();
+        g.start(in);
+        g.race_started();
+        for (int lap = 1; lap <= to; ++lap) drive_lap(g, in, lap);
+        g.end(why);
+    };
+    sw::SessionInput in = race_input(10, 3);
+    in.settings.rivals = false;
+    in.settings.frequency = sw::Freq::few;
+    { // tests and callers that say nothing: no first race
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        drive(g, in, 1, "end");
+        check(g.saved().intro_done && !io.logged("first race"));
+    }
+    { // it comes, it is guided, and once is enough
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.set_saved({});
+        g.set_quick_button(true);
+        g.open();
+        g.start(in);
+        check(io.logged("first race fault planned") && io.logged("fault engine_overheat start "));
+        g.race_started();
+        for (int lap = 1; lap <= 4; ++lap) drive_lap(g, in, lap);
+        check(g.screen().title == "Engine temp" && g.screen().line == "Press your quick fix button");
+        check(!g.saved_changed());
+        for (int lap = 5; lap <= 10; ++lap) drive_lap(g, in, lap);
+        check(io.dsq.empty() && g.engine()->view().fault && !g.engine()->view().no_fix);
+        g.end("end");
+        check(g.debrief() && g.debrief()->intro && io.on.empty());
+        check(g.saved().intro_done && g.saved().dry == 0);
+        check(g.saved_changed() && !g.saved_changed()); // told once, for the file
+        const int before = count_logs(io, "first race");
+        drive(g, in, 10, "end");
+        check(count_logs(io, "first race") == before);
+    }
+    { // a restart after it came: not again, even if the file could not be written
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.set_saved({});
+        g.open();
+        g.start(in);
+        g.race_started();
+        for (int lap = 1; lap <= 4; ++lap) drive_lap(g, in, lap);
+        check(g.engine()->view().fault);
+        drive_lap(g, in, 1); // the race restarts
+        check(g.restarts() == 1 && count_logs(io, "first race fault planned") == 1 && g.saved().intro_done);
+        // ... and before it came: it is still to come
+        FakeIo io2;
+        sw::Game h(io2);
+        h.set_data(&d);
+        h.set_saved({});
+        sw::SessionInput lng = in;
+        lng.laps = 40;
+        h.open();
+        h.start(lng);
+        h.race_started();
+        for (int lap = 1; lap <= 5; ++lap) drive_lap(h, lng, lap);
+        drive_lap(h, lng, 1);
+        check(h.restarts() == 1 && count_logs(io2, "first race fault planned") == 2 && !h.saved().intro_done);
+    }
+    { // empty races: counted to the end only; the third has one for sure
+        sw::SessionInput n = in;
+        n.settings.frequency = sw::Freq::normal;
+        auto none = [&](sw::SessionInput x) {
+            for (int64_t t = 1; t <= 500; ++t) {
+                x.start_time = t;
+                FakeIo io;
+                sw::Game g(io);
+                g.set_data(&d);
+                g.open();
+                g.start(x);
+                if (g.engine()->planned().empty()) return t;
+            }
+            return int64_t(0);
+        };
+        n.start_time = none(n);
+        check(n.start_time > 0);
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        drive(g, n, 6, "end"); // left half way
+        check(g.saved().dry == 0);
+        drive(g, n, 10, "end");
+        check(g.saved().dry == 1 && io.logged("session end reason end"));
+        g.set_saved({true, 2, -1});
+        g.open();
+        g.start(n);
+        check(!g.engine()->planned().empty() && io.logged("empty races 2"));
+        g.end("end");
+        // the last lap is on when the game's counter says laps - 1 (it is 0 on lap 1)
+        g.set_saved({true, 0, -1});
+        drive(g, n, 8, "end");
+        check(g.saved().dry == 0);
+        drive(g, n, 9, "end");
+        check(g.saved().dry == 1);
+        // a race whose length the game does not say never counts as finished
+        sw::SessionInput u = n;
+        u.laps = 0;
+        g.set_saved({true, 1, -1});
+        drive(g, u, 1, "end");
+        check(g.saved().dry == 1);
+        sw::SessionInput q = n;
+        q.kind = sw::Kind::qualifying;
+        g.set_saved({true, 1, -1});
+        drive(g, q, 10, "end");
+        check(g.saved().dry == 1);
+    }
+}
+
+// The quick fix through the Game: the row moves with it, the engine hears it once, the MFD can cut in.
+void quick_tests(const sw::Data &real)
+{
+    const sw::Data d = tiny_data(real, false, false); // brake row, fix 2, stages every 6 laps
+    sw::SessionInput in = race_input(30, 0);
+    in.settings.frequency = sw::Freq::many;
+    in.start_time = seed_with_fault(d, in, "t_bbw");
+    check(in.start_time > 0);
+    if (!in.start_time) return;
+    struct Race {
+        FakeIo io;
+        sw::Game g{io};
+        int lap = 0;
+        Race(const sw::Data &d, const sw::SessionInput &in)
+        {
+            g.set_data(&d);
+            g.open();
+            g.start(in);
+            g.race_started();
+            lap = until_fault(g, io, in, 30);
+        }
+        void wait(double s)
+        {
+            for (double t = 0; t < s - 1e-9; t += 0.05) g.frame(0.05, {});
+        }
+        // taps until the option (row, value) is marked
+        bool mark(Row r, int v)
+        {
+            for (int i = 0; i < 6; ++i) {
+                g.quick_tap();
+                wait(0.1);
+                const sw::QuickView &q = g.screen().quick;
+                if (q.marked >= 0 && q.options[q.marked].row == r && q.options[q.marked].value == v) return true;
+            }
+            return false;
+        }
+    };
+    { // no fault: nothing
+        FakeIo io;
+        sw::Game g(io);
+        g.quick_tap(); // no session at all
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        g.quick_tap();
+        g.frame(0.1, {});
+        check(!g.screen().quick.open && !io.logged("quick "));
+    }
+    { // one stray tap changes nothing
+        Race r(d, in);
+        check(r.lap > 0);
+        const size_t before = r.io.history.size();
+        r.g.quick_tap();
+        r.wait(0.1);
+        check(r.g.screen().quick.open && r.g.screen().quick.options.size() == 3);
+        r.wait(3);
+        check(!r.g.screen().quick.open && r.io.history.size() == before && !r.io.logged("quick apply"));
+        check(r.io.logged("quick open options 3") && r.io.logged("quick close"));
+    }
+    { // the good one: the row moves with the era's text, the fault is fixed at once and only once
+        Race r(d, in);
+        check(r.mark(Row::brake, 2));
+        check(r.io.on.count({0, "t_bbw/1"}) == 1);
+        r.wait(1.6);
+        check(r.io.on.count({0, "t_bbw/1"}) == 0 && r.io.on.count({0, "t_bbw/cost"}) == 1);
+        check(r.io.value[(int)Row::brake] == 2 && r.io.text[(int)Row::brake] == sw::find_era(d, sb::Era::hybrid_2014)->rows[(int)Row::brake][2]);
+        check(count_logs(r.io, "quick apply brake value 2") == 1 && count_logs(r.io, "fault fix car 0") == 1);
+        { // the row goes back on the MFD, not with the button: heard, though the MFD never told the change the button made
+            Race m(d, in);
+            check(m.mark(Row::brake, 2));
+            m.wait(1.6);
+            for (int l = m.lap + 1; l <= 30 && !m.g.engine()->view().safe; ++l) drive_lap(m.g, in, l);
+            check(m.io.on.count({0, "t_bbw/cost"}) == 1);
+            m.g.mfd_row(Row::brake, 0, false);
+            m.wait(1.7);
+            check(m.io.on.count({0, "t_bbw/cost"}) == 0);
+        }
+        r.wait(5); // the debounce has nothing left to say
+        check(!r.io.logged("row settled") && r.g.engine()->debrief().items[0].wrong == 0);
+        check(r.g.engine()->debrief().score > 90); // no price for using it
+        // safe, laps later: the same button takes it back to normal
+        for (int l = r.lap + 1; l <= 30 && !r.g.engine()->view().safe; ++l) drive_lap(r.g, in, l);
+        check(r.g.engine()->view().safe && r.mark(Row::brake, 0));
+        r.wait(1.6);
+        check(r.io.value[(int)Row::brake] == 0 && r.io.on.count({0, "t_bbw/cost"}) == 0);
+        r.g.end("end");
+        check(r.io.on.empty());
+    }
+    { // the MFD moves while an option is marked: the panel closes and the MFD wins, one change in all
+        Race r(d, in);
+        const sw::QuickView q0 = [&] { r.g.quick_tap(); r.wait(0.1); return r.g.screen().quick; }();
+        int wrong = 0;
+        for (const sw::QuickOption &o : q0.options)
+            if (o.row == Row::brake && o.value != 2) wrong = o.value;
+        check(wrong > 0 && r.mark(Row::brake, wrong));
+        r.wait(0.5);
+        r.g.mfd_row(Row::brake, 2, false);
+        r.wait(0.1);
+        check(!r.g.screen().quick.open);
+        r.wait(3);
+        check(!r.io.logged("quick apply") && r.io.on.count({0, "t_bbw/cost"}) == 1);
+        check(r.g.engine()->debrief().items[0].wrong == 0);
+    }
+    { // the other way round: an MFD change not settled yet, then the quick fix on the same row: the quick fix's stands
+        Race r(d, in);
+        r.g.mfd_row(Row::brake, 1, false);
+        r.g.frame(0.05, {});
+        check(r.mark(Row::brake, 2));
+        r.wait(3);
+        check(r.g.engine()->debrief().items[0].wrong <= 1 && r.io.value[(int)Row::brake] == 2);
+        check(r.io.on.count({0, "t_bbw/cost"}) == 1);
+    }
+    { // the session ends, restarts or the fault is over with it open: closed, nothing applied
+        Race r(d, in);
+        check(r.mark(Row::brake, 2));
+        r.g.end("end");
+        check(!r.io.logged("quick apply") && r.io.on.empty() && !r.g.screen().quick.open);
+        r.g.open();
+        r.g.start(in);
+        r.wait(3);
+        check(!r.io.logged("quick apply") && !r.g.screen().quick.open);
+    }
+    { // no effects on the car (reduced mode): it still works
+        sw::SessionInput m = in;
+        m.cars_live = false;
+        FakeIo io;
+        sw::Game g(io);
+        g.set_data(&d);
+        g.open();
+        g.start(m);
+        g.race_started();
+        for (int l = 1; l <= 30 && !g.engine()->view().fault; ++l) drive_lap(g, m, l);
+        for (int i = 0; i < 6 && !(g.screen().quick.marked >= 0 && g.screen().quick.options[g.screen().quick.marked].value == 2 &&
+                                   g.screen().quick.options[g.screen().quick.marked].row == Row::brake); ++i) {
+            g.quick_tap();
+            g.frame(0.1, {});
+        }
+        for (int i = 0; i < 40; ++i) g.frame(0.05, {});
+        check(io.logged("quick apply brake value 2") && io.logged("fault fix car 0") && io.history.empty());
+    }
+}
+
+// A notice on screen when the session ends or restarts goes with it.
 void rival_off_tests(const sw::Data &d)
 {
     sw::SessionInput in = race_input(5, 1);
     in.settings.rivals = false; // only the synthetic notice
-    {
-        FakeIo io;
-        sw::Game g(io);
-        g.set_data(&d);
-        g.open();
-        g.start(in);
-        g.race_started();
-        g.frame(1.0, {});
-        g.rival_notice(2, "ISSUE \xC2\xB7 VET \xC2\xB7 -0.8 S/LAP");
-        check(count_logs(io, "widget rival on") == 1 && count_logs(io, "widget rival off") == 0);
-        g.end("menu");
-        check(count_logs(io, "widget rival off") == 1);
-        // before the session end line
-        size_t off = 0, end = 0;
-        for (size_t i = 0; i < io.logs.size(); ++i) {
-            if (io.logs[i] == "widget rival off") off = i;
-            if (io.logs[i].rfind("session end reason menu", 0) == 0) end = i;
-        }
-        check(off > 0 && off < end);
-        g.end("unload"); // nothing on screen: no second line
-        check(count_logs(io, "widget rival off") == 1);
+    FakeIo io;
+    sw::Game g(io);
+    g.set_data(&d);
+    g.open();
+    g.start(in);
+    g.race_started();
+    for (int lap = 1; lap <= 3; ++lap) drive_lap(g, in, lap);
+    g.rival_notice(1, "RETIRED", "ALO out", "MGU-K");
+    drive_lap(g, in, 1); // the race restarts
+    check(io.logged("restart tick") && g.restarts() == 1);
+    check(g.screen().title != "ALO out");
+    g.rival_notice(1, "RETIRED", "ALO out", "MGU-K");
+    g.end("menu");
+    check(g.screen().form == sw::Form::none);
+    // the screen's last line comes before the session end's
+    size_t off = 0, end = 0;
+    for (size_t i = 0; i < io.logs.size(); ++i) {
+        if (io.logs[i] == "screen none") off = i;
+        if (io.logs[i].rfind("session end reason menu", 0) == 0) end = i;
     }
-    {
-        FakeIo io;
-        sw::Game g(io);
-        g.set_data(&d);
-        g.open();
-        g.start(in);
-        g.race_started();
-        for (int lap = 1; lap <= 3; ++lap) drive_lap(g, in, lap);
-        g.rival_notice(1, "RETIRED \xC2\xB7 ALO \xC2\xB7 MGU-K");
-        check(count_logs(io, "widget rival on") == 1);
-        drive_lap(g, in, 1); // the race restarts
-        check(io.logged("restart tick") && g.restarts() == 1);
-        check(count_logs(io, "widget rival off") == 1 && g.widget().rival.empty());
-        g.end("end");
-        check(count_logs(io, "widget rival off") == 1);
-    }
-    // a session with no notice: no "widget rival off" at its end
-    {
-        FakeIo io;
-        sw::Game g(io);
-        g.set_data(&d);
-        g.open();
-        g.start(in);
-        g.end("end");
-        check(count_logs(io, "widget rival") == 0);
-    }
+    check(off > 0 && off < end);
+    const int before = count_logs(io, "screen ");
+    g.end("unload"); // nothing on screen: no second line
+    check(count_logs(io, "screen ") == before);
 }
 
-// hud/slots.json says what plugin.cpp declares (widget.hpp's kSlot*).
-// Task 8: the end-of-session debrief card (pure model; the paint is plugin.cpp's).
-std::vector<std::string> card_text(const sw::DebriefModel &m)
+// The end-of-session debrief (debrief.cpp): the screen's pages and the popup's text.
+sw::Debrief::Item item(const char *title, int laps, int wrong, bool asked, bool retired, int cost, bool in_box = false)
 {
-    std::vector<std::string> out;
-    for (const sw::DebriefPage &p : m.pages)
-        for (const sw::LcdLine &l : p.lines) {
-            out.push_back(l.left);
-            out.push_back(l.right);
-        }
-    return out;
-}
-
-bool card_fits(const sw::DebriefModel &m)
-{
-    for (const sw::DebriefPage &p : m.pages)
-        for (const sw::LcdLine &l : p.lines) {
-            const int used = sw::columns(l.left) + (l.right.empty() ? 0 : 1 + sw::columns(l.right));
-            if (used > sw::kCols) return false;
-            for (const std::string &t : {l.left, l.right})
-                for (uint32_t cp : sw::codepoints(t))
-                    if (!sw::glyph(cp)) return false;
-        }
-    return true;
-}
-
-sw::Debrief::Item item(const char *name, int laps, int wrong, bool asked, bool retired, int cost, bool in_box = false)
-{
-    sw::Debrief::Item it{name, laps, wrong, asked, retired, cost};
+    sw::Debrief::Item it{"NAME", laps, wrong, asked, retired, cost};
+    it.title = title;
+    it.row = Row::brake;
     it.in_box = in_box;
     return it;
 }
 
 void debrief_tests(const sw::Data &d)
 {
-    // no faults: a short CLEAN RUN card with the score
+    // no fault: no score and no popup, only the pill for 5 s, whatever else was touched
     {
         sw::Debrief db;
-        const sw::DebriefModel m = sw::debrief_model(db);
-        check(m.show && m.pages.size() == 1 && card_fits(m));
-        check(m.pages[0].lines[0].left == "CLEAN RUN");
-        check(m.pages[0].lines[1].left == "MECHANICAL SENSE 100");
-        check(m.pages[0].lines[2].left == "NOTHING TO FIX");
-        check(m.leds[0] == sw::Led::green && m.leds[9] == sw::Led::green);
-        db.score = 97;
         db.unrelated_touches = 3;
-        const sw::DebriefModel m2 = sw::debrief_model(db);
-        check(m2.pages[0].lines[1].left == "MECHANICAL SENSE 97");
-        check(m2.pages[0].lines[2].left == "3 UNRELATED CHANGES");
-        check(m2.leds[9] == sw::Led::green); // 97: ten LEDs
-        db.unrelated_touches = 1;
-        check(sw::debrief_model(db).pages[0].lines[2].left == "1 UNRELATED CHANGE");
+        db.score = 97;
+        const sw::DebriefCard c = sw::debrief_card(db);
+        check(c.pages.size() == 1 && c.seconds == 5 && !c.popup && c.text.empty());
+        check(c.pages[0].form == sw::Form::pill && c.pages[0].title == "Switchboard" && c.pages[0].right == "No faults");
+        check(sw::debrief_page(c, 0) == 0 && sw::debrief_page(c, 4.9) == 0 && sw::debrief_page(c, 5.0) == -1);
     }
-    // one fault, fixed: the summary page, then the fault's page
+    // one fault: the summary page, then the fault's
     {
         sw::Debrief db;
-        db.items.push_back(item("Engine temp", 3, 1, true, false, 1));
-        db.score = 100 - 15 - 10 - 8 - 2;
+        db.items.push_back(item("BBW fault", 3, 1, true, false, 1));
+        db.score = 65;
         db.unrelated_touches = 2;
-        const sw::DebriefModel m = sw::debrief_model(db);
-        check(m.show && m.pages.size() == 2 && card_fits(m));
-        const auto &s = m.pages[0].lines;
-        check(s[0].left == "SESSION DEBRIEF" && s[1].left == "MECHANICAL SENSE 65");
-        check(s[2].left == "1 FAULT \xC2\xB7 2 UNRELATED");
-        const auto &f = m.pages[1].lines;
-        check(f[0].left == "ENGINE TEMP" && f[0].right == "1/1");
-        check(f[1].left == "FIXED IN 3 LAPS" && f[1].right == "ASKED");
-        check(f[2].left == "WRONG 1 \xC2\xB7 COST 1 LAP");
-        check(m.leds[0] == sw::Led::amber && m.leds[6] == sw::Led::amber && m.leds[7] == sw::Led::off); // 65: 7 LEDs
+        const sw::DebriefCard c = sw::debrief_card(db);
+        check(c.pages.size() == 2 && c.seconds == 20 && c.popup && c.title == "SWITCHBOARD debrief");
+        const sw::ScreenModel &a = c.pages[0], &b = c.pages[1];
+        check(a.form == sw::Form::card && a.tint == sw::Tint::amber && a.icon == sw::Icon::mark);
+        check(a.title == "Session debrief" && a.right == "65/100" && a.line == "1 fault, 2 unrelated changes");
+        check(a.stage == 7 && a.stages == 10); // the bar: a lit part for every ten points
+        check(b.title == "BBW fault" && b.right == "1/1" && b.icon == sw::Icon::brake);
+        check(b.line == "Fixed in 3 laps, 1 wrong, asked" && b.tint == sw::Tint::amber && b.stages == 0);
+        check(c.text == "Mechanical sense 65/100\n1 fault, 2 unrelated changes\n\nBBW fault\nFixed in 3 laps, 1 wrong, "
+                        "asked\n1 lap late back to normal");
+        check(sw::debrief_page(c, 3.9) == 0 && sw::debrief_page(c, 4.0) == 1 && sw::debrief_page(c, 8.0) == 0);
+        check(sw::debrief_page(c, 19.9) >= 0 && sw::debrief_page(c, 20) == -1 && sw::debrief_page(c, -1) == -1);
     }
-    // the outcomes, one fault each
+    // the outcomes and their colours
     {
-        auto page1 = [](const sw::Debrief::Item &it, int score) {
+        auto page = [](const sw::Debrief::Item &it) {
             sw::Debrief db;
             db.items.push_back(it);
-            db.score = score;
-            return sw::debrief_model(db).pages[1].lines;
+            return sw::debrief_card(db).pages[1];
         };
-        check(page1(item("A", 1, 0, false, false, 0), 95)[1].left == "FIXED IN 1 LAP");
-        check(page1(item("A", 1, 0, false, false, 0), 95)[2].left == "CLEAN FIX");
-        check(page1(item("A", 0, 0, false, false, 0), 100)[1].left == "FIXED SAME LAP");
-        check(page1(item("A", -1, 0, false, false, 0, true), 90)[1].left == "IN BOX"); // the pit reset
-        check(page1(item("A", -1, 0, false, false, 0), 70)[1].left == "UNFIXED");
-        check(page1(item("A", -1, 0, false, false, 0), 70)[1].left_ink == sw::Ink::amber);
-        const auto r = page1(item("Engine temp", -1, 2, true, true, 0), 20);
-        check(r[1].left == "RETIRED" && r[1].right == "ASKED" && r[2].left == "WRONG 2");
-        // retired wins over everything else
-        check(page1(item("A", 2, 0, false, true, 0), 40)[1].left == "RETIRED");
-        const sw::DebriefModel m = sw::debrief_model([&] {
-            sw::Debrief db;
-            db.items.push_back(item("Engine temp", -1, 0, false, true, 0));
-            db.score = 25;
-            return db;
-        }());
-        check(m.pages.size() == 2 && card_fits(m) && m.leds[0] == sw::Led::red && m.leds[2] == sw::Led::red && m.leds[3] == sw::Led::off);
-    }
-    // long names, odd text, many faults: every line fits the LCD and uses only glyphs; the pages rotate in 20 s
-    {
+        check(page(item("A", 1, 0, false, false, 0)).line == "Fixed in 1 lap");
+        check(page(item("A", 1, 0, false, false, 0)).tint == sw::Tint::green);
+        check(page(item("A", 0, 0, false, false, 0)).line == "Fixed on the same lap");
+        check(page(item("A", -1, 0, false, false, 0, true)).line == "Fixed in the box");
+        check(page(item("A", -1, 0, false, false, 0)).line == "Not fixed" && page(item("A", -1, 0, false, false, 0)).tint == sw::Tint::red);
+        check(page(item("A", -1, 2, true, true, 0)).line == "Out of the race, 2 wrong, asked");
+        check(page(item("A", 2, 0, false, true, 0)).tint == sw::Tint::red); // retired wins over everything else
         sw::Debrief db;
-        db.items.push_back(item("A really long fault name that cannot fit", 12, 14, true, false, 12));
-        db.items.push_back(item("Fr\xC3\xA9n \xE2\x80\x94 caf\xC3\xA9", -1, 3, false, false, 0));
-        for (int i = 0; i < 6; ++i) db.items.push_back(item("Brake bias", i, i, i % 2 == 0, false, i));
-        db.score = 0;
-        const sw::DebriefModel m = sw::debrief_model(db);
-        check(m.pages.size() == 9 && card_fits(m));
-        check(m.pages[0].lines[1].left == "MECHANICAL SENSE 0" && m.leds[0] == sw::Led::red);
-        check(m.pages[1].lines[0].right == "1/8" && m.pages[8].lines[0].right == "8/8");
-        check(m.pages[2].lines[0].left == "FREN - CAFE");
-        std::set<int> seen;
-        for (double t = 0; t < sw::kDebriefSeconds; t += 0.25) {
-            const int p = sw::debrief_page(m, t);
-            check(p >= 0 && p < int(m.pages.size()));
-            seen.insert(p);
+        db.items.push_back(item("A", 0, 0, false, false, 0));
+        for (const auto &[score, tint, lit] : {std::tuple{100, sw::Tint::green, 10}, {80, sw::Tint::green, 8}, {79, sw::Tint::amber, 8},
+                                               {50, sw::Tint::amber, 5}, {49, sw::Tint::red, 5}, {0, sw::Tint::red, 1}}) {
+            db.score = score;
+            const sw::ScreenModel m = sw::debrief_card(db).pages[0];
+            check(m.tint == tint && m.stage == lit && m.line == "1 fault");
         }
-        check(seen.size() == m.pages.size()); // all nine pages get their time within the 20 s
-        check(sw::debrief_page(sw::DebriefModel{}, 3) == 0);
     }
-    // the page time: 4 s each for a few pages
+    // many faults: every page gets its time within the 20 s
     {
         sw::Debrief db;
-        db.items.push_back(item("Engine temp", 2, 0, false, false, 0));
-        const sw::DebriefModel m = sw::debrief_model(db);
-        check(sw::debrief_page(m, 0) == 0 && sw::debrief_page(m, 3.9) == 0 && sw::debrief_page(m, 4.0) == 1);
-        check(sw::debrief_page(m, 8.0) == 0); // wraps
+        for (int i = 0; i < 8; ++i) db.items.push_back(item("Brake temp", i, i, i % 2 == 0, false, i));
+        db.unrelated_touches = 1;
+        const sw::DebriefCard c = sw::debrief_card(db);
+        check(c.pages.size() == 9 && c.pages[8].right == "8/8" && c.pages[0].line == "8 faults, 1 unrelated change");
+        std::set<int> seen;
+        for (double t = 0; t < c.seconds; t += 0.25) seen.insert(sw::debrief_page(c, t));
+        check(seen.size() == 9 && !seen.count(-1));
+        check(sw::debrief_page(sw::DebriefCard{}, 0) == -1);
     }
-    // the card lasts 20 s of real time
-    check(sw::debrief_live(0) && sw::debrief_live(19.9) && !sw::debrief_live(20.0) && !sw::debrief_live(-1));
-    // the popup text: the same lines, upper-case LCD text
-    {
-        sw::Debrief db;
-        db.items.push_back(item("Engine temp", 3, 1, true, false, 1));
-        db.score = 80;
-        const sw::DebriefModel m = sw::debrief_model(db);
-        check(m.title == "SWITCHBOARD DEBRIEF");
-        check(m.text.find("MECHANICAL SENSE 80") != std::string::npos);
-        check(m.text.find("ENGINE TEMP  1/1") != std::string::npos || m.text.find("ENGINE TEMP 1/1") != std::string::npos);
-        check(m.text.find("FIXED IN 3 LAPS ASKED") != std::string::npos);
-        check(m.text.find("WRONG 1") != std::string::npos);
-        check(!m.text.empty() && m.text.back() != '\n');
-        check(sw::debrief_model(sw::Debrief{}).text.find("CLEAN RUN\nMECHANICAL SENSE 100") == 0);
-    }
-    // where it goes: the widget when it is visible, a popup when it is not, nothing without a card
-    check(sw::debrief_where(true, true) == sw::DebriefWhere{true, true});   // both
-    check(sw::debrief_where(true, false) == sw::DebriefWhere{false, true}); // popup only
-    check(sw::debrief_where(false, true) == sw::DebriefWhere{});
-    check(sw::debrief_where(false, false) == sw::DebriefWhere{});
 
     // the game layer: a debrief only when the engine ran and the session ended ("end")
     {
@@ -1740,6 +2238,13 @@ void debrief_tests(const sw::Data &d)
         check(!g.debrief()); // not before it ends
         g.end("end");
         check(g.debrief() && g.debrief()->items.size() == 1);
+        if (g.debrief() && !g.debrief()->items.empty()) {
+            const sw::Debrief::Item &it = g.debrief()->items[0];
+            const sw::Fault *f = nullptr;
+            for (const sw::Fault &x : d.faults)
+                if (x.name == it.fault) f = &x;
+            check(f && it.title == f->title && it.row == f->row);
+        }
         check(io.logged("debrief score " + std::to_string(g.debrief()->score) + " faults 1 touches 0"));
         g.end("unload"); // session.unload after session.end: the card stays
         check(g.debrief().has_value());
@@ -1773,7 +2278,7 @@ void debrief_tests(const sw::Data &d)
         g.end("end");
         check(!g.debrief());
     }
-    {   // a clean race (no fault drawn) still gets its CLEAN RUN card; the model comes from the engine's debrief
+    {   // a clean race (no fault drawn): a debrief with no fault, so no score is shown
         sw::SessionInput in = race_input(5, 0);
         in.settings.frequency = sw::Freq::few;
         in.settings.rivals = false;
@@ -1800,12 +2305,14 @@ void debrief_tests(const sw::Data &d)
         for (int lap = 1; lap <= 5; ++lap) drive_lap(g, in, lap);
         g.end("end");
         check(g.debrief() && g.debrief()->items.empty() && g.debrief()->score == 100);
-        check(sw::debrief_model(*g.debrief()).pages[0].lines[0].left == "CLEAN RUN");
+        check(sw::debrief_card(*g.debrief()).pages[0].right == "No faults");
     }
 }
 
+// hud/slots.json says what plugin.cpp declares (draw.hpp's kSlot*): the card's size at 1080p.
 void slot_tests()
 {
+    check(std::fabs(sw::kSlotRect[2] * 1920 - sw::kCardW) < 0.01 && std::fabs(sw::kSlotRect[3] * 1080 - sw::kCardH) < 0.01);
     swofty::json::Error err;
     const swofty::json::Value s = swofty::json::parse(read_file(addon_dir() / "hud" / "slots.json"), &err);
     check(err.ok());
@@ -1826,6 +2333,7 @@ void manifest_tests()
 {
     swofty::json::Error err;
     const swofty::json::Value m = swofty::json::parse(read_file(addon_dir() / "swofty.json"), &err);
+    check(m["compat"]["launcher"].as_string() == ">=1.13.18"); // keybind, action and visible_when options need it
     check(err.ok());
     std::vector<std::string> shipped;
     const swofty::json::Value &native = m["operations"]["native"];
@@ -1851,6 +2359,62 @@ void manifest_tests()
         if (!covered(p)) std::printf("FALLO: %s is not in operations.native[].files\n", p.c_str()), failures++;
         if (!std::filesystem::exists(addon_dir() / p)) std::printf("FALLO: %s missing\n", p.c_str()), failures++;
     }
+    // the font the screen loads is shipped, with its licence
+    for (const char *f : {"data/fonts/BarlowSemiCondensed-Medium.ttf", "data/fonts/BarlowSemiCondensed-SemiBold.ttf", "data/fonts/OFL.txt"})
+        check(covered(f) && std::filesystem::exists(addon_dir() / f));
+    // the quick fix's settings: a key of the player's (none at first), a wheel's button and how it is learnt
+    auto option = [&](const char *id) -> const swofty::json::Value & {
+        static const swofty::json::Value none;
+        for (size_t i = 0; i < m["options"].size(); ++i)
+            if (m["options"][i]["id"].as_string() == id) return m["options"][i];
+        return none;
+    };
+    const swofty::json::Value &key = option("quick_button"), &wheel = option("quick_wheel"), &set = option("set_wheel");
+    check(key["type"].as_string() == "keybind" && key["default"].as_string() == "none");
+    check(wheel["type"].as_string() == "toggle" && !wheel["default"].as_bool(true));
+    check(set["type"].as_string() == "action" && set["visible_when"]["option"].as_string() == "quick_wheel" &&
+          set["visible_when"]["equals"].as_bool(false));
+    for (const swofty::json::Value *o : {&key, &wheel, &set})
+        check((*o)["binds"].as_string() == "native" && (*o)["in_session"].as_bool(false));
+    const swofty::json::Value &voice = option("voice");
+    check(voice["type"].as_string() == "toggle" && voice["default"].as_bool(false) && voice["binds"].as_string() == "native");
+    // practice: a list with every fault of the data, once per name, and its button
+    const swofty::json::Value &pick = option("practice_fault"), &go = option("practice_start");
+    check(pick["type"].as_string() == "choice" && pick["default"].as_string() == "random" && pick["values"].size() <= 32);
+    check(go["type"].as_string() == "action" && pick["in_session"].as_bool(false) && go["in_session"].as_bool(false));
+    {
+        const sw::Data d = real_data();
+        std::set<std::string> want{"random"}, names, got;
+        for (const sw::Fault &f : d.faults)
+            if (names.insert(f.name).second) want.insert(f.id.size() > 5 && f.id.ends_with("_2026") ? f.id.substr(0, f.id.size() - 5) : f.id);
+        for (size_t i = 0; i < pick["values"].size(); ++i) {
+            const std::string v(pick["values"][i]["value"].as_string()), label(pick["values"][i]["label"].as_string());
+            got.insert(v);
+            for (const sw::Fault &f : d.faults)
+                if (f.id == v) check(label == f.title);
+        }
+        check(got == want && got.size() == pick["values"].size());
+    }
+    // the Always show setting: a toggle, off, live
+    bool always = false;
+    for (size_t i = 0; i < m["options"].size(); ++i) {
+        const swofty::json::Value &o = m["options"][i];
+        if (o["id"].as_string() == "always_show")
+            always = o["type"].as_string() == "toggle" && !o["default"].as_bool(true) && o["binds"].as_string() == "native";
+        check(o["description"].as_string().size() <= 255);
+    }
+    check(always);
+    // the voice: one 16-bit mono WAV per line of the engineer's, none missing and none left over, with Kokoro's licence
+    check(covered("LICENSE-KOKORO") && read_file(addon_dir() / "LICENSE-KOKORO").find("Apache License") != std::string::npos);
+    std::set<std::string> files;
+    for (const auto &e : std::filesystem::directory_iterator(addon_dir() / "audio")) files.insert("audio/" + e.path().filename().string());
+    for (const std::string &line : sw::spoken_lines(real_data())) {
+        const std::string path = sw::clip_path(line);
+        if (!files.erase(path) || !covered(path)) std::printf("FALLO: no audio for \"%s\"\n", line.c_str()), failures++;
+        const std::string wav = read_file(addon_dir() / path);
+        check(wav.size() > 24000 && wav.rfind("RIFF", 0) == 0 && wav.compare(8, 4, "WAVE") == 0 && wav[20] == 1 && wav[22] == 1 && wav[34] == 16);
+    }
+    check(files.empty());
     // the Retirements option tells the exception: ignoring the fuel-flow sensor (dsq_if_ignored) disqualifies anyway
     const swofty::json::Value &opts = m["options"];
     bool told = false;
@@ -2118,7 +2682,12 @@ int main()
     restart_tests(d);
     retire_tests(d);
     mode_tests(d);
-    widget_tests(d);
+    screen_tests(d);
+    quick_tests(d);
+    first_race_tests(d);
+    sign_tests(d);
+    practice_tests(d);
+    voice_tests(d);
     debrief_tests(d);
     rival_tests(d);
     rival_off_tests(d);

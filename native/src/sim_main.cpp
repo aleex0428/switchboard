@@ -26,6 +26,14 @@
 //         (box: fixed by the box reset, Debrief::Item::in_box; the sim never pits, so a pit_reset fault is only fixed
 //         on its row and "box" does not come up)
 //     and "done sessions <n>".
+//
+//   sw_sim.exe --lines <data dir>
+//     Every line the engineer can say, part by part, one per line: "<audio file> <text>" (tools/voz_sb.py).
+//
+//   sw_sim.exe --plan <data dir> <seeds>
+//     The draws alone, to compare two versions: every era x (race of 5, 30 and 57 laps, sprint of 17, qualifying) x
+//     Normal and Many x <seeds> seeds, one line per session: "<era> <kind> <laps> <freq> <seed> :" and one
+//     "<car>/<fault>/<start>/<first stage>/<retires>" per planned fault, in the engine's order.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +49,7 @@
 #include "data.hpp"
 #include "engine.hpp"
 #include "era.hpp"
+#include "voice.hpp"
 
 namespace fs = std::filesystem;
 
@@ -352,12 +361,66 @@ int do_sim(const fs::path &dir, const SimArgs &a)
     return 0;
 }
 
+int do_lines(const fs::path &dir)
+{
+    std::vector<std::string> errors;
+    const sw::Data d = load_dir(read_data(dir, nullptr), errors);
+    for (const std::string &e : errors) std::printf("error %s\n", e.c_str());
+    for (const std::string &l : sw::spoken_lines(d)) std::printf("%s %s\n", sw::clip_path(l).c_str(), l.c_str());
+    return errors.empty() && !d.faults.empty() ? 0 : 1;
+}
+
+int do_plan(const fs::path &dir, int seeds)
+{
+    if (!fs::is_directory(dir)) {
+        std::printf("error no data dir %s\n", dir.generic_string().c_str());
+        return 2;
+    }
+    std::vector<std::string> errors;
+    const sw::Data d = load_dir(read_data(dir, nullptr), errors);
+    for (const std::string &e : errors) std::printf("error %s\n", e.c_str());
+    struct Shape {
+        sw::Kind kind;
+        const char *name;
+        int laps;
+    };
+    constexpr Shape kShapes[] = {{sw::Kind::race, "race", 5}, {sw::Kind::race, "race", 30}, {sw::Kind::race, "race", 57},
+                                 {sw::Kind::sprint, "sprint", 17}, {sw::Kind::qualifying, "qualifying", 10}};
+    for (const sw::EraData &ed : d.eras)
+        for (const Shape &sh : kShapes)
+            for (const sw::Freq fr : {sw::Freq::normal, sw::Freq::many})
+                for (int i = 1; i <= seeds; ++i) {
+                    sw::SessionSpec spec;
+                    spec.kind = sh.kind;
+                    spec.laps = sh.laps;
+                    spec.seed = mix((uint64_t)i);
+                    spec.settings.frequency = fr;
+                    for (int c = 0; c < 20; ++c) {
+                        sw::CarSpec cs;
+                        cs.car = c;
+                        cs.player = c == 0;
+                        cs.era = ed.era;
+                        cs.systems = ed.systems;
+                        spec.cars.push_back(cs);
+                    }
+                    const sw::Engine e(d, spec);
+                    std::printf("%s %s %d %s %d :", sb::era_name(ed.era), sh.name, sh.laps,
+                                fr == sw::Freq::many ? "many" : "normal", i);
+                    for (const sw::Planned &p : e.planned())
+                        std::printf(" %d/%s/%d/%d/%d", p.car, p.fault.c_str(), p.start, p.first_stage, p.retires ? 1 : 0);
+                    std::printf("\n");
+                }
+    return errors.empty() ? 0 : 1;
+}
+
 int usage()
 {
     std::printf("usage: sw_sim.exe --check <data dir>\n"
                 "       sw_sim.exe --sim <data dir> --era <era> [--kind race|sprint|qualifying] [--laps n] [--n n]\n"
                 "                  [--frequency few|normal|many] [--rivals 0|1] [--retirements 0|1] [--trust t]\n"
-                "                  [--policy fix|ignore] [--cars n] [--seed n] [--refuel 0|1]\n");
+                "                  [--policy fix|ignore] [--cars n] [--seed n] [--refuel 0|1]\n"
+                "       sw_sim.exe --plan <data dir> <seeds>\n"
+                "       sw_sim.exe --lines <data dir>\n");
     return 2;
 }
 
@@ -380,6 +443,8 @@ int wmain(int argc, wchar_t **wargv)
     const fs::path dir(wargv[2]);
     try {
         if (mode == "--check") return argc == 3 ? do_check(dir) : usage();
+        if (mode == "--lines") return argc == 3 ? do_lines(dir) : usage();
+        if (mode == "--plan") return argc == 4 ? do_plan(dir, std::max(1, std::atoi(argv[3]))) : usage();
         if (mode != "--sim") return usage();
         SimArgs a;
         for (int i = 3; i < argc; i += 2) {

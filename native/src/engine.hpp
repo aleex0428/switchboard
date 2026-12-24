@@ -2,7 +2,8 @@
 // inputs, and answers with actions for the game layer to carry out. Same Data + SessionSpec + inputs = same actions.
 //
 // Time. Race and sprint move in laps, qualifying in sectors (a "tick"):
-//   race/sprint: tick = lap (1-based; lap 0 or less = not racing yet), the session has SessionSpec.laps ticks;
+//   race/sprint: tick = the game's lap counter, which is 0 on lap 1: tick n is crossing the line to begin lap n + 1.
+//                Tick SessionSpec.laps is the finish: from there on nothing starts, gets worse or ends anybody's race;
 //   qualifying:  tick = (lap - 1) * 3 + sector + 1 (sector 0-2), the session has laps * 3 ticks, where laps is the
 //                number of laps the engine plans the session over (the game layer's estimate; < 1 means 10).
 // progress() only acts when the tick goes up; a lower or equal tick is ignored (a flashback or a restart is the game
@@ -34,6 +35,14 @@
 // stays on the fix), "<fault>/sequel" (kept until finish), "<fault>/final" (the big pace loss of the last stage when
 // the car does not retire), "<fault>/rival" (an AI car's pace loss). finish() removes every layer still on and clears the pit hold.
 //
+// Signs. A fault with a "warning" is announced that many laps before it starts (scaled, at least 1), with nothing on the
+// car yet. Its fix put on then and still on at its lap avoids it (the cost is paid while it is on, then it is safe to go
+// back); taken off before, the fault comes on its lap; another value of the row brings it at once, with one mistake. A
+// row that was on the fix already counts as put on. The sign waits while another fault is on or was to come first; if
+// that makes it late the fault moves with it, or comes without a sign when there is no room. The first race's has none.
+// A fault that starts with its row already on the fix moves the row back to NORMAL (Act::row_value): it could not be
+// fixed without a mistake otherwise.
+//
 // The player's rows. row(r, v) is the MFD row r now showing value v (index; 0 = NORMAL). Engine::row ignores STATUS
 // and ASK (ASK ENGINEER is ask()). On the row of the player's active fault:
 //   the fix value -> fixed (stage layer off, cost on, sequel on), safe_msg after safe_after laps (scaled like the
@@ -55,7 +64,7 @@
 
 namespace sw {
 
-enum class Kind { race, sprint, qualifying, other };
+enum class Kind { race, sprint, qualifying, other, practice };
 enum class Hints { engineer, hint, blind }; // also the index into Fault::hint
 enum class Freq { few, normal, many };
 
@@ -84,9 +93,17 @@ struct SessionSpec {
     uint64_t seed = 0;
     Settings settings;
     std::vector<CarSpec> cars;
+    // The player's first race with the addon (race or sprint of kIntroLaps or more): instead of his draw, the
+    // catalogue's guided fault, at 20-30 % of the race, told as at the Engineer level; it waits at its last chance and
+    // never ends. quick_button: he has a button for the quick fix, so the card says to use it.
+    bool intro = false, quick_button = false;
+    // Races in a row without a fault of the player's. In a race or sprint, with one or more his odds are x1.5, and from
+    // two on there is one for sure (not at the Few frequency). 0 draws as always.
+    int dry = 0;
 };
+inline constexpr int kIntroLaps = 3;
 
-enum class Act { apply, remove, row_text, row_tone, status, message, retire, pit_hold, rival_notice };
+enum class Act { apply, remove, row_text, row_tone, status, message, retire, pit_hold, rival_notice, row_value };
 
 // Action::tone values (the game layer maps them to hud::mfd::Tone).
 enum Tone : int { tone_white = 0, tone_green = 1, tone_amber = 2, tone_red = 3 };
@@ -97,12 +114,24 @@ struct Action {
     std::string key;       // apply/remove: the layer
     EffectSpec effect{};   // apply: the field
     Row row = Row::status; // row_text/row_tone
+    int value = 0;         // row_value: the engine moves the row there itself
     std::string text;      // status (<= 16, the STATUS row), message (engineer line: widget + radio), row_text
     int tone = 0;          // status/row_tone
     float seconds = 0;     // pit_hold (0 = clear the hold)
+    std::vector<std::string> say; // message: the parts the engineer says, one or two (spoken_lines()); text: joined
+    std::string title, right; // rival_notice: the screen's pill ("VER issue" and its pace loss; "ALO out", "MGU-K")
 };
 
-// What the widget draws of the player's fault.
+// One choice of the quick fix (quickfix.hpp): a value of a row, as the screen says it.
+struct QuickOption {
+    Row row = Row::status;
+    int value = 0;
+    std::string left, right; // "Brakes", "Default"; "Brakes", "Back to normal"
+    bool used = false;       // tried already on this fault
+    bool operator==(const QuickOption &) const = default;
+};
+
+// What the screen shows of the player's fault.
 struct EngineView {
     bool fault = false;   // a fault is active (or at its last stage); false once fixed
     std::string name;     // the fault's name while active, and after the fix until the row goes back to normal
@@ -112,6 +141,15 @@ struct EngineView {
     bool sectors = false; // qualifying: "left" counts sectors
     std::string message;  // the engineer's latest line about it
     bool safe = false;    // fixed and the engineer said the row can go back to normal
+    Row row = Row::status;    // the fault's row, while it has a name
+    std::string title, tag;   // its names on the screen's card and pill
+    std::string line;         // the card's line: by the hint level while it fails, then what to do with the row
+    bool last_chance = false; // active and at the stage before its last: the last moment to fix it
+    bool warning = false;     // a sign: the fault is not there yet (fault false, stage 0); left: until it comes
+    bool holding = false;     // ... and its row is on the fix, so it will not
+    bool avoided = false;     // safe, and the fault never came
+    bool intro = false;       // the first race's guided fault
+    bool practice = false;    // asked for in free practice
     bool no_fix = false;  // at its last stage without a retirement: past saving, the rows do nothing (P2)
 };
 
@@ -127,10 +165,14 @@ struct Debrief {
         bool retired;
         int cost_laps_after_safe;
         bool in_box = false; // fixed by the box reset (a pit_reset fault served in the pits), not by a row change
+        bool avoided = false; // it never came: its fix was on during its sign
+        std::string title;   // the fault's name on the screen
+        Row row = Row::status;
     };
     std::vector<Item> items; // the faults that started, in order
     int score = 100;
     int unrelated_touches = 0;
+    bool intro = false; // the first race's: its score moves nobody's trust
 };
 
 // The draw, for tools and tests: what was planned for a car.
@@ -142,6 +184,9 @@ struct Planned {
     std::vector<int> after; // scaled stage lengths, after[0] == 0
     bool retires = false;   // a rival's fault that will retire the car at its last stage (Ruling 9)
 };
+
+// Everything the engineer can say, part by part, once each: the lines a voice needs.
+std::vector<std::string> spoken_lines(const Data &d);
 
 // The rivals' notices and pace loss (also for tools and tests). code: CarSpec.code, "CAR<n>" when it is empty.
 std::string rival_issue_text(const std::string &code, float pace);        // "ISSUE · VER · -0.8 S/LAP"
@@ -164,8 +209,23 @@ public:
     std::vector<Action> ask();
     std::vector<Action> finish();
 
+    // Kind::practice only. Starts a fault now, taking the place of the one that is on: `id` is a catalogue id (entries
+    // of the same name in other eras count as it), empty for any the car can have. False, and nothing done: the car
+    // cannot have it. It gets worse every lap, is safe as soon as it is fixed, and never holds the car in the box, scores
+    // or ends anything. practice_over: it was fixed and put back to NORMAL, or it is past saving. practice_stop takes
+    // everything of it off the car.
+    bool practice(const std::string &id, std::vector<Action> &out);
+    bool practice_over() const;
+    std::vector<Action> practice_stop();
+
     const Debrief &debrief() const;
     EngineView view() const;
+    // The quick fix's options now; empty: its button does nothing. For a fault, at the Hint and Blind levels, three in an
+    // order drawn once per fault: the fix, another value of its row (one stage worse, as on the MFD) and one of another
+    // row that none of the car's faults uses (an unrelated touch); at Engineer only the fix. Once the row is safe to go
+    // back: that. A fault that is on comes before a sign, as in view(). Its draws have a stream
+    // of their own (kQuickStream): they never change which faults come.
+    std::vector<QuickOption> quick_options() const;
     const std::vector<Planned> &planned() const;
 
 private:

@@ -27,6 +27,7 @@
 //       systems <a+b+...|none>
 //   texts era <era> rows <n>
 //   engine on planned <n>
+//   first race fault planned | empty races <n>   (before the planned lines)
 //   engine off reason <no_data|practice|multiplayer|no_player>
 //   planned car <idx> fault <id> start <tick> first_stage <n> stages <n>
 //   multiplayer off role <role>
@@ -36,7 +37,10 @@
 //   layer remove car <c> key <k> layers <n>
 //   fault start|stage|reopen car <c> stage <k>/<n> tick <t> name <NAME>
 //   fault fix|safe car <c> tick <t> name <NAME>
+//   fault warn|hold|avoided car <c> tick <t> name <NAME>     (a sign; its fix is on; the fault never came)
 //   fault clear car <c> tick <t>
+//   practice ask <id|random> | practice start <id|random> name <NAME> | practice none <id> | practice stop
+//   row reset <row>                             (the engine moved it back to NORMAL: Act::row_value)
 //   retire car <c> result <r> tick <t>
 //   pit_hold set car <c> seconds <s> result <r> serves <n|?> [(retry <n>)]
 //   pit_hold retry car <c> result late (each frame, up to <n> tries)   (once per hold the game answered late)
@@ -48,20 +52,24 @@
 //   row <row> value <i> text <TEXT>            (the player's change, shown at once)
 //   row settled <row> value <i>                (the debounced value sent to Engine::row)
 //   ask
-//   message car <c> radio <r> text <TEXT>
+//   message car <c> radio <r> voice <clips> text <TEXT>   (again with voice 0 when the clips could not be played)
 //   rival car <c> text <TEXT>                  (a rival's notice reached the layer)
 //   widget off <multiplayer|practice|no_player|no_data>
 //   widget reduced (no effects on the car)
 //   widget fault <0|1> stage <k>/<n> left <t> <laps|sectors> safe <0|1> name <NAME|->
-//   widget rival on text <TEXT> | widget rival off      (the notice line, as the LCD shows it; off also when the
-//                                                        session ends or restarts with a notice on screen)
-//   (each widget line only when what it tells changes; widget.hpp has what the widget draws)
+//   screen none | screen <pill|card> tint <grey|amber|red|green> title <TITLE> right <RIGHT|->
+//   (each widget and screen line only when what it tells changes; screen.hpp has what the screen shows)
+//   quick input <token> wheel <n|off> | quick input <token> unusable   (plugin.cpp: the button, when it changes)
+//   wheel learn <start|saved <n> result <r>|timeout>
+//   state write <result> intro <0|1> dry <n> wheel <n>                  (plugin.cpp: when a run changed it)
+//   state <there|absent|unreadable> intro <0|1> dry <n> wheel <n>       (plugin.cpp: state.json, at load)
+//   quick open options <n> | quick mark <row|none> [value <i>] | quick close | quick apply <row> value <i> text <TEXT>
 //   restart tick <a> -> <b>
 //   flashback tick <a> -> <b> (run kept)       (the player's tick went down without a restart, Ruling 13)
 //   room seen role <role> while running        (then session end reason multiplayer, and the off run's lines)
 //   debrief score <n> faults <n> touches <n>  (every time an engine run ends; Task 10's tool parses it)
-//   debrief card <widget+popup|popup> pages <n> result <r>   (plugin.cpp: where the card went; result: the popup's;
-//                                                           the popup always, the widget when its slot was visible)
+//   debrief card <screen|popup|screen+popup|none> pages <n> result <r>   (plugin.cpp: where it went; result: the
+//                                                           popup's, - without one; the screen when its slot was visible)
 //   session end reason <why> layers_left <n> holds_left <n>
 //   (Task 9, plugin.cpp and trust.hpp; career keys have no spaces)
 //   career key <key> from <id|slot|tracker|new> trust <t> file <there|absent|unreadable>   (the run starts)
@@ -92,12 +100,17 @@
 #include "data.hpp"
 #include "engine.hpp"
 #include "era.hpp"
-#include "widget.hpp"
+#include "saved.hpp"
+#include "screen.hpp"
 
 namespace sw {
 
 // The game calls the layer makes. Results are the SDK's names: "ok", "late", "unavailable", "invalid" (MFD: "ok",
 // "no_row", "bad_value", "off"; radio: the radio's names).
+struct RadioPost {
+    std::string result;
+    uint32_t id = 0;
+};
 struct GameIo {
     virtual ~GameIo() = default;
     // Adds one field to the layer `key` of the car (a cars::live::Layer kept under that key).
@@ -111,7 +124,9 @@ struct GameIo {
     // The stops this session that held the car to the end (sessions::pit_hold().serves); empty if unreadable.
     virtual std::optional<uint32_t> pit_serves(int car) = 0;
     virtual std::string disqualify(int car) = 0;
-    virtual std::string radio(int car, const std::string &text) = 0;
+    // Queues a line on the car's radio, with the audio of its parts (paths in the addon's folder; none: only the text).
+    virtual RadioPost radio(int car, const std::string &text, const std::vector<std::string> &clips) = 0;
+    virtual std::string radio_cancel(uint32_t id) = 0; // one that has not started never will
     virtual void log(const std::string &line) = 0; // without the "[switchboard] " prefix
 };
 
@@ -123,6 +138,7 @@ public:
     void change(Row r, int value, double now);
     // The rows whose latest value has stayed kSettle s and differs from the one delivered last, in row order.
     std::vector<std::pair<Row, int>> due(double now);
+    void force(Row r, int value); // set by the quick fix: delivered already, nothing pending
 
 private:
     struct Slot {
@@ -157,7 +173,7 @@ struct SessionInput {
 
 struct CarLap {
     int car = -1;
-    int lap = 0;    // live:: lap (1-based)
+    int lap = 0;    // live:: lap: the game's counter, 0 on lap 1
     int sector = 0; // 0-2
 };
 
@@ -168,11 +184,12 @@ inline constexpr const char *kDataTeams = "data/teams.json"; // team_systems (Ta
 inline constexpr const char *kDataFaults = "data/faults"; // every *.json in it
 
 inline constexpr int kQualiLaps = 10; // qualifying is planned over this many laps of sectors (the engine's default)
+inline constexpr double kPracticeIn = 3, kPracticeOut = 10; // a practice fault starts, and is cleared, after these seconds
 inline constexpr int kHoldTries = 600; // a pit hold answered "late" is tried again on this many frames at most (~10 s)
 
 uint64_t session_seed(std::string_view content, std::string_view track, Kind kind, int64_t start_time, int restarts);
 Settings settings_from(std::string_view hints, std::string_view frequency, bool rivals, bool retirements);
-Kind kind_from_live_type(unsigned type); // F1 25 session types: 5-14 qualifying, 15-17 race, the rest other
+Kind kind_from_live_type(unsigned type); // F1 25 session types: 1-4 practice, 5-14 qualifying, 15-17 race, the rest other
 const char *kind_name(Kind k);
 const char *tone_name(int tone);
 std::string systems_text(uint32_t systems); // "engine+brakes+..." or "none"
@@ -200,19 +217,31 @@ public:
     void race_started();
     void frame(double dt, const std::vector<CarLap> &laps);
     void mfd_row(Row r, int new_index, bool pressed);
+    void quick_tap(); // the quick fix's button
+    void practice(const std::string &fault_id); // "Start practice fault"; empty: any
     void end(const char *why);
     // The event context shows a Swofty room (role; empty: none). A run in progress stops at once (end("multiplayer"),
     // every layer and hold off) and the session stays off ("multiplayer off role <role>", ONLINE OFF), as when the
     // room was there at the start. No run, or no room: nothing.
     void room_seen(const std::string &role);
-    // A rival's notice for the widget (Act::rival_notice from the engine; tests also call it directly).
-    void rival_notice(int car, const std::string &text);
+    // A rival's notice for the screen (Act::rival_notice from the engine; tests also call it directly): `text` is the
+    // log's, title and right the pill's.
+    void rival_notice(int car, const std::string &text, const std::string &title, const std::string &right);
+    // What is remembered between sessions (state.json). Without set_saved there is no first race to guide. The Game
+    // changes it as runs end; saved_changed() says so once, for plugin.cpp to write it.
+    void set_saved(const Saved &s) { saved_ = s; }
+    const Saved &saved() const { return saved_; }
+    bool saved_changed() { return std::exchange(saved_changed_, false); }
+    void set_wheel(int button) { saved_.wheel = button; }
+    void set_quick_button(bool on) { quick_button_ = on; } // the player has a button for the quick fix
+    void set_voice(bool on) { voice_ = on; } // the Engineer voice setting
+    void set_always(bool on) { always_ = on; } // the Always show the screen setting
 
-    // What the widget shows now (plugin.cpp copies it for the paint callback after every call into the Game).
-    WidgetModel widget() const;
+    // What the screen shows now (plugin.cpp copies it for the paint callback after every call into the Game).
+    const ScreenModel &screen() const { return screen_.model(); }
     // The debrief of the session that just ended: set by end("end") when the engine ran (race, sprint, qualifying with
     // a player), cleared by open() (the next session). end("unload") after it, restarts and sessions the engine did
-    // not run in leave it as it is / empty. plugin.cpp turns it into the card (widget.hpp: debrief_model).
+    // not run in leave it as it is / empty. plugin.cpp turns it into the card (debrief.hpp).
     const std::optional<Debrief> &debrief() const { return debrief_; }
 
     bool started() const { return started_; }
@@ -230,7 +259,10 @@ private:
     void begin(const SessionInput &in);
     void carry(const std::vector<Action> &acts);
     void watch_view();
-    void watch_widget();
+    void watch_screen();
+    void close_quick();
+    void step_practice();
+    void tell(const std::string &note);
     void set_texts(const EraData *ed);
     int tick_of(int lap, int sector) const;
 
@@ -255,10 +287,21 @@ private:
     std::map<int, LateHold> late_; // car -> a hold the game answered "late", tried again each frame
     EngineView view_;
     std::optional<Debrief> debrief_;
-    std::string off_;         // why the engine is off (the widget says it); empty while it runs
-    std::string notice_;      // the latest rival notice and the session time it came
+    std::string off_;         // why the engine is off (the screen says it); empty while it runs
+    std::string notice_, notice_right_; // the latest rival notice and the session time it came
     double notice_at_ = -1;
-    std::string shown_rival_; // the notice line the widget showed last (for its log line)
+Screen screen_;
+    QuickFix quick_;
+    std::string note_;          // the addon's word on the screen, and when it came
+    double note_at_ = -1;
+    std::optional<std::string> practice_; // the fault asked for, and when it starts
+    int practice_lap_ = -1, practice_tick_ = 0; // free practice: laps told apart, not counted (the garage starts them again)
+    double practice_at_ = 0, practice_over_at_ = -1;
+    Saved saved_{true, 0, -1};
+    bool saved_changed_ = false, quick_button_ = false;
+    bool always_ = false, voice_ = false;
+    std::vector<uint32_t> spoken_; // our radio lines of the latest moment: a new one takes their place
+    std::string shown_; // the screen's last log line
 };
 
 } // namespace sw

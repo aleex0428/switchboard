@@ -2,7 +2,7 @@
   "hud.slot": {
     "switchboard": {
       "name": "SWITCHBOARD",
-      "rect": [0.02, 0.46, 0.27, 0.10],
+      "rect": [0.02, 0.46, 0.15625, 0.0611111],
       "anchor": "left"
     }
   }

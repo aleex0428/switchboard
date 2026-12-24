@@ -4,6 +4,11 @@
     {
       "id": "engine_overheat",
       "name": "ENGINE TEMP",
+      "title": "Engine temp",
+      "tag": "Engine",
+      "hint_short": "Temps rising: open the cooling",
+      "warning": { "after": 2, "message": "Water temp is starting to climb.", "short": "Water temp starting to climb" },
+      "intro": true,
       "row": "cooling",
       "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
       "needs": ["engine"],
@@ -13,7 +18,8 @@
         {
           "after": 0,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
-          "message": "Water temp is climbing, 125 degrees and rising."
+          "message": "Water temp is climbing.",
+          "short": "Water temp is climbing"
         },
         {
           "after": 2,
@@ -21,7 +27,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.96},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
           ],
-          "message": "Temps still going up, the engine is losing power."
+          "message": "Temps still going up, we are losing power.",
+          "short": "Still rising, losing power"
         },
         {
           "after": 2,
@@ -29,7 +36,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.93},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
           ],
-          "message": "Engine is too hot, it is protecting itself."
+          "message": "Engine is too hot, it is protecting itself.",
+          "short": "Too hot, engine protecting itself"
         },
         {
           "after": 2,
@@ -38,19 +46,24 @@
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
           ],
           "message": "Critical engine temps. We are losing the engine.",
+          "short": "Losing the engine",
           "retire": true
         }
       ],
       "fix_value": 1,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.985}],
       "safe_after": 3,
-      "hints": ["COOLING -> MAX", "Engine temps rising, open up the cooling.", "COOLING"],
-      "fixed_msg": "Good, temps are coming down. Keep COOLING on MAX.",
-      "safe_msg": "Temps are stable. You can go back to COOLING NORMAL."
+      "hints": ["Set cooling to max.", "Engine temps are rising, open up the cooling.", "Something is wrong. Look at the cooling."],
+      "fixed_msg": "Good, temps are coming down. Keep it there.",
+      "safe_msg": "Temps are stable. Cooling back to normal."
     },
     {
       "id": "fuel_pressure",
       "name": "FUEL PRESSURE",
+      "title": "Fuel pressure",
+      "tag": "Fuel",
+      "hint_short": "Pressure dropping: check the ECU",
+      "warning": { "after": 2, "message": "Fuel pressure is a little low.", "short": "Fuel pressure a little low" },
       "row": "ecu",
       "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
       "needs": ["fuel"],
@@ -63,7 +76,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.98},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -400}
           ],
-          "message": "Fuel pressure is dropping, we see misfires."
+          "message": "Fuel pressure is dropping, we see misfires.",
+          "short": "Pressure dropping, misfires"
         },
         {
           "after": 2,
@@ -71,7 +85,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.96},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -800}
           ],
-          "message": "Fuel pressure low, the engine is cutting out."
+          "message": "Fuel pressure is low, the engine is cutting out.",
+          "short": "Pressure low, engine cutting out"
         },
         {
           "after": 2,
@@ -79,7 +94,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.93},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1200}
           ],
-          "message": "Pressure very low, big misfires on corner exit."
+          "message": "Very low pressure, big misfires on corner exit.",
+          "short": "Big misfires on corner exit"
         },
         {
           "after": 2,
@@ -87,20 +103,25 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.9},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1500}
           ],
-          "message": "Fuel pressure critical, the engine is starving.",
+          "message": "Fuel pressure is critical, the engine is starving.",
+          "short": "The engine is starving",
           "retire": true
         }
       ],
       "fix_value": 1,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
       "safe_after": 2,
-      "hints": ["ECU -> DEFAULT", "Fuel pressure dropping, check the engine maps on the ECU.", "ECU"],
-      "fixed_msg": "Default map is in, fuel pressure is holding.",
-      "safe_msg": "Pressure is stable. You can go back to ECU NORMAL."
+      "hints": ["Set the ECU to default.", "Fuel pressure is dropping. Check the ECU.", "Something is wrong. Look at the ECU."],
+      "fixed_msg": "Default is in, fuel pressure is holding.",
+      "safe_msg": "Fuel pressure is stable. ECU back to normal."
     },
     {
       "id": "sensor_drift",
       "name": "SENSOR DRIFT",
+      "title": "Sensor drift",
+      "tag": "Sensor",
+      "hint_short": "Throttle feels odd: check the ECU",
+      "warning": { "after": 2, "message": "A throttle sensor looks noisy.", "short": "A throttle sensor looks noisy" },
       "row": "ecu",
       "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
       "needs": ["sensors"],
@@ -110,7 +131,8 @@
         {
           "after": 0,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
-          "message": "A throttle sensor is drifting, the pedal map is off."
+          "message": "A throttle sensor is drifting.",
+          "short": "Throttle sensor is drifting"
         },
         {
           "after": 2,
@@ -118,7 +140,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.96},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
           ],
-          "message": "Sensor drift getting worse, torque is inconsistent."
+          "message": "The drift is getting worse, torque is uneven.",
+          "short": "Drift worse, uneven torque"
         },
         {
           "after": 2,
@@ -126,7 +149,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.93},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
           ],
-          "message": "Big sensor fault, the ECU is limiting the engine."
+          "message": "Big sensor fault, the ECU is limiting the engine.",
+          "short": "ECU is limiting the engine"
         },
         {
           "after": 2,
@@ -134,7 +158,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.9},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
           ],
-          "message": "The ECU has lost the sensor. Engine in safe mode.",
+          "message": "We have lost the sensor. Engine in safe mode.",
+          "short": "Engine in safe mode",
           "retire": true
         }
       ],
@@ -142,13 +167,17 @@
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
       "safe_after": 3,
       "pit_reset": true,
-      "hints": ["ECU -> BACKUP SENSOR, or BOX for a reset", "Throttle feels odd, a sensor is drifting. Check the ECU.", "ECU"],
-      "fixed_msg": "On the backup sensor now, readings are good.",
-      "safe_msg": "Sensor recalibrated. You can go back to ECU NORMAL."
+      "hints": ["Set the ECU to backup sensor, or box.", "The throttle feels odd. Check the ECU.", "Something is wrong. Look at the ECU."],
+      "fixed_msg": "Backup sensor is in, the readings are good.",
+      "safe_msg": "The sensor is fine again. ECU back to normal."
     },
     {
       "id": "brake_temp",
       "name": "BRAKE TEMP",
+      "title": "Brake temp",
+      "tag": "Brakes",
+      "hint_short": "Long pedal: cool the brakes",
+      "warning": { "after": 2, "message": "Brake temps are creeping up.", "short": "Brake temps creeping up" },
       "row": "brake",
       "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
       "needs": ["brakes"],
@@ -158,12 +187,14 @@
         {
           "after": 0,
           "effects": [{"field": "brakes.pressure", "op": "x", "value": 0.92}],
-          "message": "Front brake temps are high, over 1100 degrees."
+          "message": "Front brake temps are high.",
+          "short": "Front brake temps are high"
         },
         {
           "after": 2,
           "effects": [{"field": "brakes.pressure", "op": "x", "value": 0.86}],
-          "message": "Brakes overheating, the pedal is going long."
+          "message": "Brakes are overheating, the pedal is going long.",
+          "short": "Overheating, the pedal is long"
         },
         {
           "after": 2,
@@ -171,7 +202,8 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.8},
             {"field": "brakes.bias", "op": "x", "value": 0.95}
           ],
-          "message": "Brakes glazing, the front-left is fading badly."
+          "message": "Brakes are glazing, the front left is fading badly.",
+          "short": "Front-left is fading badly"
         },
         {
           "after": 2,
@@ -179,20 +211,25 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.75},
             {"field": "brakes.bias", "op": "x", "value": 0.93}
           ],
-          "message": "Brake temps critical, we are close to a failure.",
+          "message": "Brake temps are critical, we are close to a failure.",
+          "short": "Close to a brake failure",
           "retire": true
         }
       ],
       "fix_value": 3,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
       "safe_after": 3,
-      "hints": ["BRAKE SYSTEM -> COOL", "Brake temps very high and the pedal is long. Cool them.", "BRAKE SYSTEM"],
-      "fixed_msg": "Brake cooling open, temps coming down.",
-      "safe_msg": "Brake temps are fine. You can go back to BRAKE NORMAL."
+      "hints": ["Set the brake system to cool.", "Brake temps are high and the pedal is long. Cool them.", "Something is wrong. Look at the brakes."],
+      "fixed_msg": "Good, brake temps are coming down.",
+      "safe_msg": "Brake temps are fine. Brake system back to normal."
     },
     {
       "id": "hydraulics",
       "name": "HYDRAULICS",
+      "title": "Hydraulics",
+      "tag": "Hydraulic",
+      "hint_short": "Slow shifts: use a low strategy",
+      "warning": { "after": 2, "message": "Hydraulic pressure is not steady.", "short": "Hydraulic pressure not steady" },
       "row": "strat",
       "eras": ["v8_2008", "kers_2009", "v8_2010", "kers_drs_2011", "hybrid_2014", "ground_2022", "hybrid_2025", "active_2026"],
       "needs": ["hydraulics"],
@@ -205,7 +242,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.98},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -300}
           ],
-          "message": "Hydraulic pressure is dropping, shifts are slow."
+          "message": "Hydraulic pressure is dropping, shifts are slow.",
+          "short": "Pressure dropping, slow shifts"
         },
         {
           "after": 2,
@@ -213,7 +251,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.95},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -600}
           ],
-          "message": "Losing hydraulics, the gearbox is struggling."
+          "message": "Losing hydraulics, the gearbox is struggling.",
+          "short": "The gearbox is struggling"
         },
         {
           "after": 2,
@@ -221,7 +260,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.92},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1000}
           ],
-          "message": "Hydraulic pressure very low, we may lose gears."
+          "message": "Pressure is very low, we may lose gears.",
+          "short": "Pressure very low, losing gears"
         },
         {
           "after": 2,
@@ -230,6 +270,7 @@
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1500}
           ],
           "message": "Hydraulic pressure is almost gone.",
+          "short": "Pressure is almost gone",
           "retire": true
         }
       ],
@@ -237,9 +278,9 @@
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
       "safe_after": 4,
       "pit_reset": true,
-      "hints": ["STRAT -> 1, or BOX for a reset", "Shifts are slow, hydraulic pressure is dropping. Low STRAT.", "STRAT"],
-      "fixed_msg": "STRAT 1 is holding the pressure. Keep it there.",
-      "safe_msg": "Hydraulics are stable. You can go back to the default STRAT."
+      "hints": ["Set strat to one, or box for a reset.", "Shifts are slow, pressure is dropping. Use a low strat.", "Something is wrong. Look at the strat."],
+      "fixed_msg": "Strat one is holding the pressure. Keep it there.",
+      "safe_msg": "Hydraulics are stable. Back to the normal strat."
     }
   ]
 }

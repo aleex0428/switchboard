@@ -4,6 +4,9 @@
     {
       "id": "refuel_valve",
       "name": "REFUEL VALVE",
+      "title": "Refuel valve",
+      "tag": "Refuel",
+      "hint_short": "Fuel valve leaking: reset or box",
       "row": "ecu",
       "eras": ["v8_2008", "kers_2009"],
       "needs": ["fuel", "refuel"],
@@ -13,7 +16,8 @@
         {
           "after": 0,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
-          "message": "Refuel valve is not sealing, fuel pressure fluctuating."
+          "message": "The refuel valve is not sealing, pressure is uneven.",
+          "short": "Valve open, uneven pressure"
         },
         {
           "after": 2,
@@ -21,7 +25,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.96},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -400}
           ],
-          "message": "Valve still open, the engine is starving in corners."
+          "message": "The valve is still open, the engine is starving.",
+          "short": "Engine starving in the corners"
         },
         {
           "after": 2,
@@ -29,7 +34,8 @@
             {"field": "engine.power_scale", "op": "x", "value": 0.93},
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -800}
           ],
-          "message": "We are losing fuel through the valve."
+          "message": "We are losing fuel through the valve.",
+          "short": "Losing fuel through the valve"
         },
         {
           "after": 2,
@@ -38,6 +44,7 @@
             {"field": "engine.limiter_offset_rpm", "op": "s", "value": -1200}
           ],
           "message": "Fuel system critical, the refuel valve has failed.",
+          "short": "The refuel valve has failed",
           "retire": true
         }
       ],
@@ -45,13 +52,16 @@
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.99}],
       "safe_after": 2,
       "pit_reset": true,
-      "hints": ["ECU -> RESET, or BOX to have it fixed", "Fuel pressure fluctuating: the refuel valve. Reset it or box.", "ECU"],
-      "fixed_msg": "Valve reset, it is sealing now.",
-      "safe_msg": "Fuel system is fine. You can go back to ECU NORMAL."
+      "hints": ["Set the ECU to reset, or box to have it fixed.", "It is the refuel valve. Reset it, or box.", "Something is wrong. Look at the ECU."],
+      "fixed_msg": "The valve is reset, it is sealing now.",
+      "safe_msg": "The fuel system is fine. ECU back to normal."
     },
     {
       "id": "front_flap",
       "name": "FRONT FLAP",
+      "title": "Front flap",
+      "tag": "Flap",
+      "hint_short": "No top speed: reset the flap",
       "row": "aero",
       "eras": ["kers_2009", "v8_2010"],
       "needs": ["front_flap"],
@@ -61,30 +71,36 @@
         {
           "after": 0,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
-          "message": "The front flap is stuck at full angle, lots of drag."
+          "message": "The front flap is stuck at full angle, lots of drag.",
+          "short": "Flap at full angle, more drag"
         },
         {
           "after": 2,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.97}],
-          "message": "Front flap still stuck, we are slow on the straights."
+          "message": "The front flap is still stuck, we are slow.",
+          "short": "Still stuck, slow on straights"
         },
         {
           "after": 2,
           "effects": [{"field": "engine.power_scale", "op": "x", "value": 0.96}],
-          "message": "The flap actuator has failed, the front wing is overloaded.",
+          "message": "The flap actuator has failed, the wing is overloaded.",
+          "short": "The flap actuator has failed",
           "retire": true
         }
       ],
       "fix_value": 2,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.995}],
       "safe_after": 2,
-      "hints": ["AERO DEVICE -> FLAP RESET", "The front flap is stuck at full angle, we lose top speed. Reset it.", "AERO DEVICE"],
-      "fixed_msg": "Flap reset, it is back to the race angle.",
-      "safe_msg": "The flap moves freely. You can go back to the normal flap setting."
+      "hints": ["Set aero to flap reset.", "The front flap is stuck, we lose top speed. Reset it.", "Something is wrong. Look at the aero."],
+      "fixed_msg": "The flap is reset, it is back to the race angle.",
+      "safe_msg": "The flap moves freely. Aero back to normal."
     },
     {
       "id": "fduct",
       "name": "F-DUCT",
+      "title": "F-duct leak",
+      "tag": "F-duct",
+      "hint_short": "Rear wing stalls: close the F-duct",
       "row": "aero",
       "eras": ["v8_2010"],
       "needs": ["fduct"],
@@ -97,7 +113,8 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.9},
             {"field": "brakes.bias", "op": "x", "value": 0.97}
           ],
-          "message": "The F-duct is leaking, the rear wing stalls under braking."
+          "message": "The F-duct is leaking, the rear stalls under braking.",
+          "short": "Rear wing stalls under braking"
         },
         {
           "after": 2,
@@ -105,7 +122,8 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.87},
             {"field": "brakes.bias", "op": "x", "value": 0.95}
           ],
-          "message": "The rear wing keeps stalling, the car is loose into the corners."
+          "message": "The rear wing keeps stalling, the car is loose.",
+          "short": "Still stalling, loose rear"
         },
         {
           "after": 2,
@@ -113,16 +131,17 @@
             {"field": "brakes.pressure", "op": "x", "value": 0.85},
             {"field": "brakes.bias", "op": "x", "value": 0.93}
           ],
-          "message": "The duct is wide open, no rear downforce on braking.",
+          "message": "The duct is wide open, no rear grip on braking.",
+          "short": "No rear grip on braking",
           "retire": true
         }
       ],
       "fix_value": 3,
       "fix_cost": [{"field": "engine.power_scale", "op": "x", "value": 0.98}],
       "safe_after": 3,
-      "hints": ["AERO DEVICE -> F-DUCT OFF", "The rear wing stalls under braking, the F-duct is leaking. Close it.", "AERO DEVICE"],
-      "fixed_msg": "F-duct closed. Slower on the straights, stable on the brakes.",
-      "safe_msg": "The duct seals again. You can go back to AERO NORMAL."
+      "hints": ["Set aero to F-duct off.", "The rear wing stalls on braking. Close the F-duct.", "Something is wrong. Look at the aero."],
+      "fixed_msg": "F-duct is closed. Slower on the straights, but stable.",
+      "safe_msg": "The duct seals again. Aero back to normal."
     }
   ]
 }

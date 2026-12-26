@@ -2665,6 +2665,86 @@ void trust_tests()
     }
 }
 
+// A player's report (25 Dec): View Highlights after a race started a run of its own, with two faults, and the engineer spoke.
+// The game ends the race's session as a restart and plays it back in a new one, so the race's debrief was lost too.
+void playback_tests(const sw::Data &real)
+{
+    const double dt = 1.0 / 60;
+    {   // a normal start: the replay state for 0.04 s while it loads, the intro, then the lights
+        sw::Playback p;
+        for (int i = 0; i < 3; ++i) p.step(dt, false, true);
+        check(!p.on() && p.replay());
+        for (int i = 0; i < 600; ++i) p.step(dt, false, false);
+        check(!p.on() && !p.replay() && !p.drove());
+        p.step(dt, true, false);
+        for (int i = 0; i < 600; ++i) p.step(dt, false, true); // a flashback's replay
+        check(p.drove() && !p.on() && p.replay());
+        p.reset();
+        p.step(5.0, false, true); // one long frame while it loads
+        check(!p.on());
+    }
+    {   // the highlights, with a cut between two clips; driving always ends it
+        sw::Playback p;
+        for (int i = 0; i < 60; ++i) p.step(dt, false, true);
+        check(p.on());
+        for (int i = 0; i < 60; ++i) p.step(dt, false, false);
+        check(p.on());
+        p.step(dt, true, false);
+        check(!p.on() && p.drove());
+    }
+    const sw::Data d = tiny_data(real, false, false);
+    sw::SessionInput in = race_input(30, 0);
+    in.settings.frequency = sw::Freq::many;
+    in.start_time = seed_with_fault(d, in, "t_bbw");
+    check(in.start_time > 0);
+    auto race = [&](sw::Game &g, FakeIo &io) {
+        g.set_data(&d);
+        g.open();
+        g.start(in);
+        g.driven();
+        for (int lap = 1; lap <= 30; ++lap)
+            for (int s = 0; s < 3; ++s) frame_at(g, in, lap, s);
+        check(!g.engine()->debrief().items.empty());
+        g.end("restart"); // the game's word for "View Highlights"
+        check(!g.debrief() && io.on.empty());
+    };
+    {   // the highlights, twice, and out: nothing on the car, and the race's debrief once, at the end
+        FakeIo io;
+        sw::Game g(io);
+        race(g, io);
+        const size_t done = io.history.size(), said = io.radios.size();
+        const sw::Saved saved = g.saved();
+        for (int times = 0; times < 2; ++times) {
+            g.open();
+            if (times == 1) g.start(in); // the replay's state came late: a run had started
+            g.playback();
+            check(!g.started() && !g.running() && g.debrief());
+            if (times == 0) check(io.history.size() == done && io.radios.size() == said);
+            if (times == 0) g.end("restart");
+            if (times == 0) check(!g.debrief());
+        }
+        g.end("end");
+        check(g.debrief() && !g.debrief()->items.empty() && io.on.empty());
+        check(g.saved() == saved); // no race more for the count of races without faults
+        g.open();
+        check(!g.debrief());
+        g.playback(); // a saved replay later: that race is told already
+        check(!g.debrief());
+    }
+    {   // a real restart: that race is over for good
+        FakeIo io;
+        sw::Game g(io);
+        race(g, io);
+        g.open();
+        g.start(in);
+        g.driven();
+        g.end("unload");
+        g.open();
+        g.playback();
+        check(!g.debrief());
+    }
+}
+
 // A player's report (25 Dec, a 2014 car in career mode): after HARVEST ONLY the battery's percentage was a very long number
 // and the MGU-K and the energy store were broken in HQ. The game divides by ers.max_deploy_power, and we set it to 0.
 void on_car_tests(const sw::Data &d)
@@ -2726,6 +2806,7 @@ int main()
     rival_off_tests(d);
     slot_tests();
     on_car_tests(d);
+    playback_tests(d);
     trust_tests();
     std::printf("plugin_test: %d fallos\n", failures);
     return failures ? 1 : 0;

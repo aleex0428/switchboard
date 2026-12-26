@@ -404,6 +404,19 @@ void Game::begin(const SessionInput &in)
 
 void Game::race_started() { racing_ = true; }
 
+void Game::playback()
+{
+    log(fmt("playback: no faults here%s", held_ ? "; the race's debrief waits for its end" : ""));
+    if (started_ || engine_) end("replay");
+    if (held_) debrief_ = std::exchange(held_, std::nullopt);
+}
+
+void Game::driven()
+{
+    held_.reset();
+    debrief_.reset();
+}
+
 void Game::room_seen(const std::string &role)
 {
     if (role.empty() || !engine_) return;
@@ -787,7 +800,11 @@ void Game::end(const char *why)
     if (engine_) {
         carry(engine_->finish());
     }
-    if (engine_ && spec_.kind != Kind::practice) { // practice leaves nothing to tell or to remember
+    const bool restart = std::string_view(why) == "restart";
+    if (restart && debrief_) held_ = std::exchange(debrief_, std::nullopt); // the playback again
+    else if (!restart && std::string_view(why) != "replay") held_.reset();  // nothing plays it back any more
+    // practice leaves nothing to tell or to remember, nor does a run started for a playback
+    if (engine_ && spec_.kind != Kind::practice && std::string_view(why) != "replay") {
         const Debrief &d = engine_->debrief();
         log(fmt("debrief score %d faults %d touches %d", d.score, (int)d.items.size(), d.unrelated_touches));
         const Saved before = saved_;
@@ -795,6 +812,7 @@ void Game::end(const char *why)
                               spec_.laps > 0 && player_lap_ >= std::max(1, spec_.laps - 1), d.intro, (int)d.items.size()});
         saved_changed_ |= saved_ != before;
         if (std::string_view(why) == "end") debrief_ = d; // a restart or a new start is not the end of the session
+        if (restart) held_ = d;                           // unless what follows is its playback
     }
     // the backstop: nothing the engine forgot stays on the car
     const size_t layers_left = keys_.size(), holds_left = holds_.size();

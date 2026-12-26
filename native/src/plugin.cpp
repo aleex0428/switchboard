@@ -235,6 +235,8 @@ struct State {
     std::vector<int> cars; // the cars the run follows
     std::string trust_key;     // Task 9: the career's key this session (empty: not career mode, or in a room)
     bool trust_done = false;   // the session's score has moved the trust (once per session)
+    std::string held_trust;    // trust_key of the run a restart ended, for its playback (Game's held debrief)
+    sw::Playback playback;     // the highlights or a replay, not a session to drive
     sw::CareerTrack track;     // the career created this launch (career.created .. career.unloaded)
     std::string quick_token = "?"; // the button's setting as last read
 };
@@ -873,6 +875,7 @@ void on_session_start(const SwoftyEvent *, void *)
     s.clock = 0;
     s.wait_logged = false;
     s.cars.clear();
+    s.playback.reset();
     s.trust_key.clear();
     s.trust_done = false;
     s.start_time = int64_t(std::time(nullptr));
@@ -912,6 +915,7 @@ void on_session_end(const SwoftyEvent *e, void *)
     State &s = st();
     std::lock_guard<std::recursive_mutex> lk(s.m);
     const bool was_in = s.in_session;
+    s.held_trust = was_in && e && e->a == 1 ? s.trust_key : std::string();
     s.game.end(e && e->a == 1 ? "restart" : "end");
     s.in_session = false;
     publish(s);
@@ -955,9 +959,32 @@ void on_resume(const SwoftyEvent *, void *)
     st().paused = false;
 }
 
+// The highlights and the replays: the game plays them back in a session of their own. Nothing is known on a launcher that
+// can't tell what is on the screen: everything is then a session to drive, as before.
+void watch_playback(State &s, double dt)
+{
+    const auto sess = live::session();
+    const auto shown = sess ? live::hud_visible(*sess) : std::nullopt;
+    if (!shown)
+        return;
+    const bool was_on = s.playback.on(), had_driven = s.playback.drove();
+    s.playback.step(dt, *shown, (live::hud_hidden_by(*sess) & SWOFTY_LIVE_HUD_REPLAY) != 0);
+    if (s.playback.on() && !was_on) {
+        s.game.playback();
+        s.trust_key = std::exchange(s.held_trust, std::string()); // the race's debrief moves its career's trust
+    }
+    if (s.playback.drove() && !had_driven) {
+        s.held_trust.clear();
+        s.game.driven();
+    }
+}
+
 void step(State &s, double dt)
 {
-    if (!s.in_session || s.paused)
+    if (!s.in_session)
+        return;
+    watch_playback(s, dt);
+    if (s.paused || s.playback.on() || s.playback.replay()) // a flashback's replay shows the past: nothing moves on it
         return;
     s.clock += dt;
     if (!s.game.started()) {

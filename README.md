@@ -1,6 +1,6 @@
 # SWITCHBOARD
 
-`alexs.switchboard` 0.1.3, by Alex Sánchez. MIT licence.
+`alexs.switchboard` 0.1.4, by Alex Sánchez. MIT licence.
 
 "Strat 5." "Brake-by-wire to default." "KERS off." Racing drivers spend the race on the switches of the steering wheel,
 and SWITCHBOARD brings that to F1 25. During the session your car develops technical faults that fit its era, and you

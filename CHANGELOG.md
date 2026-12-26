@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4
+
+### Fixed
+- **Faults while you watch the highlights.** Opening View Highlights after a race started a new run: faults were planned for the playback, the engineer talked about them and their effects went on the cars. Nothing happens now in the highlights or in a saved replay.
+- **The race's debrief lost** if you opened the highlights before leaving. It now comes when you leave them.
+- **Your team's trust not moving** after such a race, in career mode. It does now, with that same debrief.
+- **Laps counted during a replay.** The replay after a race and the one of a flashback could move the faults on. They wait now until you are back on track.
+
 ## 0.1.3
 
 ### Fixed

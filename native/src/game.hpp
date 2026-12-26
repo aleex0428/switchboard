@@ -92,6 +92,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -134,6 +135,31 @@ struct GameIo {
     virtual RadioPost radio(int car, const std::string &text, const std::vector<std::string> &clips) = 0;
     virtual std::string radio_cancel(uint32_t id) = 0; // one that has not started never will
     virtual void log(const std::string &line) = 0; // without the "[switchboard] " prefix
+};
+
+// Whether the session on screen is a playback (the highlights, a saved replay) and not one to drive: the game starts a new
+// session for them, with the race's cars, and 0.1.3 planned faults for it (a player's report). A normal session also passes
+// through a replay state for a few hundredths of a second while it loads, so only one that lasts counts, and only before
+// anybody drives: a flashback's replay is part of the race. Driving always ends it.
+class Playback {
+public:
+    static constexpr double kLasts = 0.5, kFrame = 0.1; // a long loading frame counts as a short one
+    void reset() { *this = Playback{}; }
+    // One frame: the race HUD shows (driving or spectating), a replay is on the screen.
+    void step(double dt, bool driving, bool replay)
+    {
+        replay_ = replay;
+        time_ = replay ? time_ + std::min(dt, kFrame) : 0;
+        if (driving) drove_ = true, on_ = false;
+        else if (!drove_ && time_ >= kLasts) on_ = true;
+    }
+    bool on() const { return on_; }
+    bool drove() const { return drove_; }
+    bool replay() const { return replay_; } // on the screen now, whatever the session
+
+private:
+    double time_ = 0;
+    bool on_ = false, drove_ = false, replay_ = false;
 };
 
 // Ruling 8: a row value reaches Engine::row() only after it stayed unchanged for kSettle seconds of session time.
@@ -226,6 +252,10 @@ public:
     void quick_tap(); // the quick fix's button
     void practice(const std::string &fault_id); // "Start practice fault"; empty: any
     void end(const char *why);
+    // This session is a playback (Playback): a run started for it stops and leaves nothing (end("replay")), and the race it
+    // plays back, which the game had ended as a restart, has its debrief again for the end of the session.
+    void playback();
+    void driven(); // somebody drives this session: that race is over for good, and so is its debrief
     // The event context shows a Swofty room (role; empty: none). A run in progress stops at once (end("multiplayer"),
     // every layer and hold off) and the session stays off ("multiplayer off role <role>", ONLINE OFF), as when the
     // room was there at the start. No run, or no room: nothing.
@@ -293,6 +323,7 @@ private:
     std::map<int, LateHold> late_; // car -> a hold the game answered "late", tried again each frame
     EngineView view_;
     std::optional<Debrief> debrief_;
+    std::optional<Debrief> held_; // of the run a restart ended, until it is known whether a playback or a new run follows
     std::string off_;         // why the engine is off (the screen says it); empty while it runs
     std::string notice_, notice_right_; // the latest rival notice and the session time it came
     double notice_at_ = -1;

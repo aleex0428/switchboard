@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+### Fixed
+- **A broken battery after an MGU-K, KERS or battery fault.** With the deployment cut to nothing (HARVEST ONLY, or the fault's last stage), the battery's percentage could turn into a very long number and stay that way, and in career mode the MGU-K and the Energy Store could show broken in HQ. The deployment is now cut in another way that doesn't break them. If your career already has it, fitting another MGU-K and Energy Store in HQ should clear it.
+
 ## 0.1.2
 
 A new screen, a one-button fix, a spoken engineer, and a way to learn it.

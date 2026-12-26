@@ -140,12 +140,18 @@ struct RealIo : sw::GameIo {
         if (!c)
             return "invalid"; // the car is gone
         cars::live::Cars who = cars::live::Cars::car(*c);
-        cars::live::Layer l = e.op == 'x' ? cars::live::Layer::scale(who, e.field, e.value)
-                                          : cars::live::Layer::set(who, e.field, e.value);
-        const char *r = result_name(l.result());
-        if (l.ok())
-            layers[{car, key}].push_back(std::move(l));
-        return r;
+        std::vector<cars::live::Layer> made;
+        for (const sw::EffectSpec &x : sw::on_car(e, field_or(*c, "ers.max_deploy_power", -1))) {
+            cars::live::Layer l = x.op == 'x' ? cars::live::Layer::scale(who, x.field, x.value)
+                                              : cars::live::Layer::set(who, x.field, x.value);
+            if (!l.ok())
+                return result_name(l.result()); // all of it or nothing: `made` takes the others off
+            made.push_back(std::move(l));
+        }
+        std::vector<cars::live::Layer> &kept = layers[{car, key}];
+        for (cars::live::Layer &l : made)
+            kept.push_back(std::move(l));
+        return "ok";
     }
     int layer_drop(int car, const std::string &key) override
     {

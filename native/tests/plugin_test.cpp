@@ -2665,6 +2665,39 @@ void trust_tests()
     }
 }
 
+// A player's report (25 Dec, a 2014 car in career mode): after HARVEST ONLY the battery's percentage was a very long number
+// and the MGU-K and the energy store were broken in HQ. The game divides by ers.max_deploy_power, and we set it to 0.
+void on_car_tests(const sw::Data &d)
+{
+    auto all_modes = [](const std::vector<sw::EffectSpec> &fx, float left) {
+        std::set<std::string> modes;
+        for (const sw::EffectSpec &e : fx)
+            if (e.op == 'x' && std::fabs(e.value - left) < 0.001f) modes.insert(e.field);
+        return fx.size() == 4 && modes == std::set<std::string>{"ers.deploy_scale.none", "ers.deploy_scale.medium",
+                                                                "ers.deploy_scale.overtake", "ers.deploy_scale.hotlap"};
+    };
+    check(all_modes(sw::on_car({"ers.max_deploy_power", 's', 0}, 126300), 0));
+    check(all_modes(sw::on_car({"ers.max_deploy_power", 's', 63150}, 126300), 0.5f));
+    check(all_modes(sw::on_car({"ers.max_deploy_power", 'x', 0.42f}, 350000), 0.42f));
+    check(all_modes(sw::on_car({"ers.max_deploy_power", 's', 100000}, 60000), 1)); // never more than the car has
+    check(all_modes(sw::on_car({"ers.max_deploy_power", 's', 60000}, -1), 0.5f));  // the car's own not known
+    const auto same = sw::on_car({"engine.power_scale", 'x', 0.96f}, 126300);
+    check(same.size() == 1 && same[0].field == "engine.power_scale" && same[0].value == 0.96f);
+    // no effect of the catalogue leaves the car with one of the game's divisors changed, or a harvest of 0
+    auto safe = [&](const sw::Fault &f, const std::vector<sw::EffectSpec> &fx) {
+        for (const sw::EffectSpec &e : fx)
+            for (float power : {-1.0f, 60000.0f, 126300.0f, 350000.0f})
+                for (const sw::EffectSpec &x : sw::on_car(e, power))
+                    if (x.field == "ers.max_deploy_power" || (x.field == "ers.harvest_scale" && !(x.value > 0)) || !std::isfinite(x.value))
+                        std::printf("FALLO: %s puts %s at %g on the car\n", f.id.c_str(), x.field.c_str(), double(x.value)), failures++;
+    };
+    for (const sw::Fault &f : d.faults) {
+        for (const sw::Stage &s : f.stages) safe(f, s.effects);
+        safe(f, f.fix_cost);
+        safe(f, f.sequel);
+    }
+}
+
 } // namespace
 
 int main()
@@ -2692,6 +2725,7 @@ int main()
     rival_tests(d);
     rival_off_tests(d);
     slot_tests();
+    on_car_tests(d);
     trust_tests();
     std::printf("plugin_test: %d fallos\n", failures);
     return failures ? 1 : 0;

@@ -111,6 +111,12 @@ struct RadioPost {
     std::string result;
     uint32_t id = 0;
 };
+// What an effect is on the car. Less deployment goes on the ERS map (ers.deploy_scale.*), never on
+// ers.max_deploy_power: the game divides by that field to work out the MGU-K's wear, and at 0 the wear, the battery's
+// charge and then the energy store's wear stop being numbers, in the career too (0.1.2, a player's report). For the
+// same reason nothing goes on the car with a harvest of exactly 0. deploy_power: the car's own, in W (<= 0: not known).
+std::vector<EffectSpec> on_car(const EffectSpec &e, float deploy_power);
+
 struct GameIo {
     virtual ~GameIo() = default;
     // Adds one field to the layer `key` of the car (a cars::live::Layer kept under that key).

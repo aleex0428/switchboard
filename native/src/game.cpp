@@ -56,6 +56,18 @@ const Sys kAllSys[] = {Sys::engine, Sys::brakes,  Sys::hydraulics, Sys::fuel,  S
 
 // ---- RowDebounce ----------------------------------------------------------------------------------------------
 
+std::vector<EffectSpec> on_car(const EffectSpec &e, float deploy_power)
+{
+    if (e.field == "ers.harvest_scale") return {{e.field, e.op, std::max(e.value, 0.01f)}};
+    if (e.field != "ers.max_deploy_power") return {e};
+    const float full = deploy_power > 0 ? deploy_power : 120000.0f;
+    const float left = std::clamp(e.op == 'x' ? e.value : e.value / full, 0.0f, 1.0f);
+    std::vector<EffectSpec> out;
+    for (const char *mode : {"none", "medium", "overtake", "hotlap"})
+        out.push_back({std::string("ers.deploy_scale.") + mode, 'x', left});
+    return out;
+}
+
 void RowDebounce::reset()
 {
     for (Slot &s : slots_) s = Slot{};

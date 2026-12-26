@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "alexs.switchboard",
   "name": "SWITCHBOARD",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": "Alex Sánchez",
   "description": "Technical faults for every era of F1: your car and the rivals' cars develop period-correct problems (brakes, ERS, ECU, cooling, aero devices). Fix them from the MFD or with one button, with an engineer on the radio (AI voice) and a small card on your HUD.",
   "license": "MIT",

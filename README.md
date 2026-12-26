@@ -1,6 +1,6 @@
 # SWITCHBOARD
 
-`alexs.switchboard` 0.1.2, by Alex Sánchez. MIT licence.
+`alexs.switchboard` 0.1.3, by Alex Sánchez. MIT licence.
 
 "Strat 5." "Brake-by-wire to default." "KERS off." Racing drivers spend the race on the switches of the steering wheel,
 and SWITCHBOARD brings that to F1 25. During the session your car develops technical faults that fit its era, and you
@@ -107,7 +107,8 @@ The game's own radio always comes first.
 
 ## Good to know
 - It is off in multiplayer rooms, and it isn't made for Co-op.
-- It only acts on the session in progress: every effect is taken off when the fault is fixed or the session ends.
+- It only acts on the session in progress: every effect is taken off when the fault is fixed or the session ends. The one
+  thing that stays in a career is a little extra MGU-K wear from the MGU-K TEMP and KERS TEMP faults, while they last.
 - After a game update, if the launcher can't change the car yet, the faults, the page and the pit stops keep working
   without effects on the car, and the screen says "Limited".
 - **An early version.** The faults have been played in 2008, 2009, 2014 and 2022 cars, in short races, and players' logs
